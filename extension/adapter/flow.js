@@ -22,7 +22,7 @@
    * แท็บ Flow ที่เปิดค้างไว้ก่อนรีโหลดส่วนขยายยังรันตัวขับรุ่นเก่าต่อ (เจอจริง: แก้แล้วยังขึ้นข้อความแบบเก่า)
    * service worker เห็นรุ่นไม่ตรงจะโหลดแท็บใหม่ให้เอง
    */
-  const ADAPTER_REV = 21;
+  const ADAPTER_REV = 22;
 
   /**
    * ตัวขับที่ถูกตัดขาด (กดโหลดส่วนขยายใหม่ระหว่างงาน) ยังวิ่งงานค้างต่อในหน้าเดิมได้ แล้วชนกับตัวขับใหม่ในหน้าเดียวกัน
@@ -81,7 +81,7 @@
       obs = new MutationObserver(check);
       obs.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
       timer = setTimeout(
-        () => finish(new Error(`รอ ${label} ไม่เจอ (${Math.round(timeout / 1000)} วิ) — หน้า Google Flow อาจเปลี่ยน`)),
+        () => finish(Object.assign(new Error(`รอ ${label} ไม่เจอ (${Math.round(timeout / 1000)} วิ) — หน้า Google Flow อาจเปลี่ยน`), { code: 'FLOW_WAIT_TIMEOUT' })),
         timeout,
       );
       loop();
@@ -500,7 +500,10 @@
   const settingsPane = () =>
     $$('.cdk-overlay-pane').find((p) => visible(p) && $$('[role="radio"]', p).length && /credit|เครดิต/i.test(text(p)));
 
-  const radioIn = (p, test) => $$('[role="radio"]', p).find((b) => test(text(b)));
+  const radioIn = (p, test) => {
+    const choices = $$('[role="radio"]', p).filter(visible).filter((b) => test(text(b)));
+    return choices.length === 1 ? choices[0] : null;
+  };
   const isOn = (b) => b?.getAttribute('aria-checked') === 'true';
 
   function readPane() {
@@ -510,13 +513,14 @@
       p.querySelector('button[aria-label="Select model family"], button[aria-label="เลือกกลุ่มผลิตภัณฑ์โมเดล"]') ||
       $$('button', p).find((b) => /arrow_drop_down/.test(text(b)));
     const m = /(\d+)\s*(credits?|เครดิต)/i.exec(text(p));
-    const checked = $$('[role="radio"]', p).filter(isOn).map((b) => text(b));
+    const checked = $$('[role="radio"]', p).filter(visible).filter(isOn).map((b) => text(b));
+    const counts = checked.map((t) => t.split(' ').pop()).filter((t) => /^x\d$/.test(t));
     return {
       pane: p,
       modelBtn,
       image: isOn(radioIn(p, (t) => /^image\b/i.test(t))),
-      ratio: checked.map((t) => t.split(' ').pop()).find((t) => /^\d+:\d+$/.test(t)) || '',
-      count: checked.find((t) => /^x\d$/.test(t)) || '',
+      ratio: currentFlowRatio(p),
+      count: counts.length === 1 ? counts[0] : '',
       model: text(modelBtn).replace(/arrow_drop_down/, '').replace(/^\S+\s/, '').trim(),
       credits: m ? Number(m[1]) : NaN,
     };
@@ -589,35 +593,21 @@
   }
 
   async function chooseRadio(test) {
-    const btn = radioIn(settingsPane() ?? document, test);
-    if (btn && !isOn(btn)) {
-      realClick(btn);
-      await sleep(600); // Image/Video สลับแล้วแผงวาดตัวเลือกใหม่ — ต้อง query ใหม่ทุกครั้ง
-    }
-    return !!btn;
+    const find = () => settingsPane() ? radioIn(settingsPane(), test) : null;
+    if (!find()) return false;
+    await applyFlowSetting('ตัวเลือกภาพ', () => isOn(find()), find, settingsPane);
+    return true;
   }
 
   async function chooseModel(model) {
-    const cur = readPane();
-    if (!cur?.modelBtn || sameModel(cur.model, model)) return sameModel(cur?.model, model);
-    const modelOptions = () => $$('[role="menuitem"], [role="option"]').filter(visible);
-    if (!modelOptions().length) realClick(cur.modelBtn);
-    const item = await waitFor(
-      () => modelOptions().length && modelOptions(),
-      { timeout: 3000, label: 'รายการโมเดล' },
-    ).catch(() => null);
-    const choice = item?.find((m) => sameModel(text(m), model));
-    if (!choice) {
-      // รุ่นที่ขอไม่มีในเมนูปัจจุบัน: ปิดเมนูให้เรียบร้อยก่อนลองรุ่นถัดไป ไม่เปิด/ปิดวน
-      if (modelOptions().length) {
-        escape();
-        await waitFor(() => !modelOptions().length, { timeout: 3000, label: 'ปิดรายการโมเดล' });
-      }
-      return null;
+    if (!readPane()?.modelBtn) return false;
+    try {
+      await setFlowModel(settingsPane, () => readPane()?.model, () => readPane()?.modelBtn, model);
+      return true;
+    } catch (error) {
+      if (error?.code === 'FLOW_MODEL_MISSING') return null;
+      throw error;
     }
-    realClick(choice);
-    await sleep(800);
-    return sameModel(readPane()?.model, model);
   }
 
   /**
@@ -632,7 +622,7 @@
     // Agent ตั้งสัดส่วนและจำนวนภาพในแผงของตนเอง ภาพปกติที่เลือกไว้เป็น 0 เครดิตอยู่แล้วไม่ต้องเปิดเมนูโมเดลอีก
     if (agentOnly) {
       const current = readPane();
-      if (current?.credits === 0 && current.model && (models.some((m) => sameModel(m, current.model)) || isNanoBanana(current.model))) {
+      if (current?.image && current.credits === 0 && current.model && models.some((m) => sameModel(m, current.model))) {
         await closePane();
         return { model: current.model, ratio, credits: 0 };
       }
@@ -643,18 +633,18 @@
       for (let attempt = 1; attempt <= 3; attempt++) {
         if (!settingsPane()) await openPane();
         await chooseRadio((t) => /^image\b/i.test(t));
-        await chooseRadio((t) => t.split(' ').pop() === ratio);
-        await chooseRadio((t) => t === 'x1');
         const okModel = await chooseModel(model);
         if (okModel === null) break;
-        await sleep(400);
+        await setFlowRatio(settingsPane, ratio);
+        await chooseRadio((t) => t.split(' ').pop() === 'x1');
+        await waitSettled(settingsPane, { quietMs: 1200, timeout: 6000, requireStable: true });
         last = readPane();
         if (last && okModel && last.image && last.ratio === ratio && last.count === 'x1') break;
         const now = last && `${last.image}|${last.ratio}|${last.count}|${last.model}|${last.credits}`;
         if (now === previous) break;
         previous = now;
       }
-      if (sameModel(last?.model, model) && last.credits === 0) {
+      if (last?.image && last.ratio === ratio && last.count === 'x1' && sameModel(last.model, model) && last.credits === 0) {
         await closePane();
         await sleep(300);
         return { model, ratio, credits: 0 };
@@ -1333,19 +1323,20 @@
   }
 
   /** รอจนแผงหยุดวาดใหม่ — แผง Agent settings โหลดค่าที่บันทึกไว้แล้ววาดทับหลังเปิดไม่กี่ร้อยมิลลิวินาที */
-  async function waitSettled(getRoot, { quietMs = 1200, timeout = 15000 } = {}) {
+  async function waitSettled(getRoot, { quietMs = 1200, timeout = 15000, requireStable = false } = {}) {
     const deadline = Date.now() + timeout;
     let last = '';
     let since = Date.now();
     while (Date.now() < deadline) {
       const root = getRoot();
-      const snap = root ? `${root.innerHTML.length}|${$$('[aria-checked="true"], input:checked', root).length}|${text(root)}` : '';
+      const snap = root ? root.innerHTML + '|' + $$('input:checked', root).map((input) => input.value).join('|') : '';
       if (snap !== last) {
         last = snap;
         since = Date.now();
       } else if (root && Date.now() - since >= quietMs) return root;
       await sleep(200);
     }
+    if (requireStable) throw Object.assign(new Error('แผง Flow ยังเปลี่ยนค่าหรือปิดไปเอง — หยุดก่อนส่ง prompt'), { code: 'FLOW_SETTINGS_UNSTABLE' });
     return getRoot();
   }
 
@@ -1358,69 +1349,116 @@
    *   ค่าที่กดบันทึกเองทันที (ปิดแล้วเปิดใหม่ค่ายังอยู่) — ออกด้วย ← สองชั้น
    * ค่าตั้งต้นของ project ใหม่คือ Nano Banana 2.1 · x2 — ไม่ตั้งให้ตรง = Agent วาดด้วยรุ่นที่ไม่ใช่ 0 เครดิต
    */
+  function settingTimeout(error) {
+    if (error?.code !== 'FLOW_WAIT_TIMEOUT') throw error;
+    return null;
+  }
+
+  // Save one value, wait for acknowledgement and a stable panel, then continue.
+  async function applyFlowSetting(label, ready, find, getRoot, activate) {
+    const settle = () => waitSettled(getRoot, { quietMs: 1200, timeout: 6000, requireStable: true });
+    await settle();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (ready()) return;
+      const target = await waitFor(() => {
+        if (!getRoot()) return null;
+        const candidate = find();
+        return candidate && candidate.isConnected !== false && !candidate.disabled && candidate.getAttribute?.('aria-disabled') !== 'true' ? candidate : null;
+      }, { timeout: 4000, label: label + ' ที่พร้อมกด' }).catch(settingTimeout);
+      if (!target) throw new Error('ไม่พบตัวเลือก ' + label + ' ที่พร้อมกดและระบุได้ชัดเจน');
+      if (activate) await activate(target, attempt);
+      else if (attempt % 2 === 0) target.click();
+      else realClick(target);
+      await waitFor(ready, { timeout: 4000, label: 'ยืนยัน ' + label }).catch(settingTimeout);
+      await settle();
+    }
+    if (!ready()) throw new Error('ตั้ง ' + label + ' ใน Flow ไม่สำเร็จ — หยุดก่อนส่ง prompt');
+  }
+
+  function currentFlowRatio(root, filter = () => true) {
+    if (!root) return '';
+    const radios = $$('button[role="radio"]', root).filter(visible).filter(filter)
+      .filter((b) => b.getAttribute('aria-checked') === 'true' && /^\d+:\d+$/.test(text(b).split(' ').pop()));
+    if (radios.length === 1) return text(radios[0]).split(' ').pop();
+    if (radios.length > 1) return '';
+    const triggers = $$('button.aspect-ratio-menu-trigger', root).filter(visible).filter(filter);
+    if (triggers.length !== 1) return '';
+    return (/(\d{1,2}:\d{1,2})/.exec(triggers[0].getAttribute('aria-label') || text(triggers[0])) ?? [])[1] ?? '';
+  }
+
+  async function setFlowRatio(getRoot, ratio, filter = () => true) {
+    const radios = () => $$('button[role="radio"]', getRoot()).filter(visible).filter(filter).filter((b) => text(b).split(' ').pop() === ratio);
+    const find = () => {
+      const choices = radios();
+      if (choices.length) return choices.length === 1 ? choices[0] : null;
+      const triggers = $$('button.aspect-ratio-menu-trigger', getRoot()).filter(visible).filter(filter);
+      return triggers.length === 1 ? triggers[0] : null;
+    };
+    await applyFlowSetting('สัดส่วน ' + ratio, () => currentFlowRatio(getRoot(), filter) === ratio, find, getRoot, async (target, attempt) => {
+      if (attempt % 2 === 0) target.click();
+      else realClick(target);
+      if (radios().length) return;
+      const item = await waitFor(() => {
+        const items = $$('[role="menuitemradio"]').filter(visible).filter((el) => (/(\d{1,2}:\d{1,2})/.exec(text(el)) ?? [])[1] === ratio && !el.disabled && el.getAttribute?.('aria-disabled') !== 'true' && el.isConnected !== false);
+        return items.length === 1 ? items[0] : null;
+      }, { timeout: 4000, label: 'เมนูสัดส่วน ' + ratio });
+      if (attempt % 2 === 0) item.click();
+      else realClick(item);
+      await waitFor(() => !$$('[role="menuitemradio"]').some(visible), { timeout: 4000, label: 'ปิดเมนูสัดส่วน' });
+    });
+  }
+
+  async function setFlowModel(getRoot, readModel, findTrigger, model) {
+    await applyFlowSetting('โมเดล ' + model, () => sameModel(readModel(), model), findTrigger, getRoot, async (trigger, attempt) => {
+      const options = () => $$('[role="menuitem"], [role="option"]').filter(visible);
+      if (!options().length) {
+        if (attempt % 2 === 0) trigger.click();
+        else realClick(trigger);
+      }
+      await waitFor(() => options().length, { timeout: 4000, label: 'เมนูโมเดล' });
+      const choices = options().filter((el) => sameModel(text(el), model) && !el.disabled && el.getAttribute?.('aria-disabled') !== 'true' && el.isConnected !== false);
+      if (choices.length !== 1) {
+        escape();
+        throw Object.assign(new Error('ไม่พบโมเดล ' + model + ' ที่ระบุได้ชัดเจน'), { code: 'FLOW_MODEL_MISSING' });
+      }
+      if (attempt % 2 === 0) choices[0].click();
+      else realClick(choices[0]);
+      await waitFor(() => !options().length, { timeout: 4000, label: 'ปิดเมนูโมเดล' });
+    });
+  }
+
   async function configureAgentRows(model, ratio, openPanel) {
     const panel = () => (visible(agentPanel()) ? agentPanel() : null);
-    const radios = () => $$('button[role="radio"]', panel() ?? document);
+    const radios = () => panel() ? $$('button[role="radio"]', panel()).filter(visible) : [];
     const on = (b) => b?.getAttribute('aria-checked') === 'true';
-    const pick = (label) => radios().find((b) => text(b).split(' ').pop() === label);
+    const unique = (list) => list.length === 1 ? list[0] : null;
     const sub = () => {
       const p = panel();
       return p && $$('label.radio-option', p).some(visible) ? p : null;
     };
-
-    const never = () => radios().find((b) => AL.never.test(text(b)));
-    if (!never()) throw new Error('ไม่พบตัวเลือก "ไม่เลย" ในการตั้งค่า Agent — หน้า Google Flow อาจเปลี่ยน');
-    if (!on(never())) {
-      realClick(never());
-      await waitFor(() => on(never()), { timeout: 4000, label: 'ตั้ง ยืนยันก่อนสร้าง = ไม่เลย' }).catch(() => null);
+    if (sub()) {
+      const back = byAria(AL.back, panel()).find(visible);
+      if (!back) throw new Error('กลับหน้าหลักของ Agent settings ไม่ได้');
+      back.click();
+      await waitFor(() => !sub(), { timeout: 4000, label: 'กลับหน้าหลักของ Agent settings' });
     }
-    if (!on(never())) throw new Error('ตั้ง "ยืนยันก่อนสร้าง: ไม่เลย" ใน Agent ไม่สำเร็จ — ตั้งเองแล้วสั่งใหม่');
-
-    if (!sub()) {
-      const row = await waitFor(() => $$('button.image-defaults-row', panel() ?? document).find(visible), {
-        timeout: 5000,
-        label: 'แถวค่าเริ่มต้นของรูปภาพ',
-      });
-      realClick(row);
-      await waitFor(sub, { timeout: 5000, label: 'หน้าค่าเริ่มต้นของรูปภาพ' });
-    }
+    const never = () => unique(radios().filter((b) => AL.never.test(text(b))));
+    await applyFlowSetting('Never', () => on(never()), never, panel);
+    await applyFlowSetting('ค่าเริ่มต้นของรูปภาพ', () => !!sub(), () => unique($$('button.image-defaults-row', panel()).filter(visible)), panel);
     const read = () => {
       const p = sub();
-      if (!p) return null;
-      const checkedRadio = (re) => text(radios().find((b) => on(b) && re.test(text(b)))).split(' ').pop();
-      return {
-        model: text($$('label.radio-option-selected', p)[0]),
-        ratio: checkedRadio(/:/),
-        count: checkedRadio(/(^|\s)x\d$/),
-      };
+      if (!p) throw new Error('หน้าค่าเริ่มต้นของรูปภาพใน Agent ปิดไปเอง');
+      const selected = $$('label.radio-option-selected', p).filter(visible);
+      const counts = radios().filter((b) => on(b) && /(^|\s)x\d$/.test(text(b)));
+      return { model: text(unique(selected)), ratio: currentFlowRatio(p), count: text(unique(counts)).split(' ').pop() };
     };
-    const ok = (st) => !!st && sameModel(st.model, model) && st.ratio === ratio && st.count === 'x1';
-    for (let attempt = 1; attempt <= 3 && !ok(read()); attempt++) {
-      const st = read();
-      if (!st) throw new Error('หน้าค่าเริ่มต้นของรูปภาพใน Agent ปิดไปเอง');
-      if (!sameModel(st.model, model)) {
-        const opt = $$('label.radio-option', sub()).find((l) => visible(l) && sameModel(text(l), model));
-        if (!opt) throw new Error(`ไม่พบโมเดล ${model} ในค่าเริ่มต้นของรูปภาพของ Agent`);
-        realClick(opt);
-        await sleep(500);
-      }
-      for (const label of [ratio, 'x1']) {
-        const btn = pick(label);
-        if (!btn) throw new Error(`ไม่พบตัวเลือก ${label} ในค่าเริ่มต้นของรูปภาพของ Agent`);
-        if (!on(btn)) {
-          realClick(btn);
-          await sleep(400);
-        }
-      }
+    await applyFlowSetting('โมเดล ' + model, () => sameModel(read().model, model), () => unique($$('label.radio-option', sub()).filter(visible).filter((el) => sameModel(text(el), model))), sub);
+    await setFlowRatio(sub, ratio);
+    await applyFlowSetting('x1', () => read().count === 'x1', () => unique(radios().filter((b) => text(b).split(' ').pop() === 'x1')), sub);
+    const st = read();
+    if (!sameModel(st.model, model) || st.ratio !== ratio || st.count !== 'x1') {
+      throw new Error('ค่าเริ่มต้นของรูปภาพใน Agent เปลี่ยนระหว่างตั้งค่า (' + st.model + ' · ' + st.ratio + ' · ' + st.count + ') — หยุดก่อนส่ง prompt');
     }
-    if (!ok(read())) {
-      const st = read() ?? {};
-      throw new Error(
-        `ตั้งค่าเริ่มต้นของรูปภาพใน Agent ไม่สำเร็จ (ตอนนี้: ${st.model || '?'} · ${st.ratio || '?'} · ${st.count || '?'}) — ตั้งเองเป็น ${model} · ${ratio} · x1 แล้วสั่งใหม่`,
-      );
-    }
-
-    // Flow บันทึกเองทันทีที่เลือก — กด ← จนออกจากแผง (หน้าย่อย → หน้าหลัก → ปิด)
     for (let i = 0; i < 3 && (sub() || openPanel()); i++) {
       const back = byAria(AL.back, panel() ?? document).find(visible);
       if (!back) break;
@@ -1428,7 +1466,7 @@
       await sleep(700);
     }
     if (sub() || openPanel()) escape();
-    await waitFor(() => !sub() && !openPanel(), { timeout: 5000, label: 'ปิดการตั้งค่า Agent' }).catch(() => null);
+    await waitFor(() => !sub() && !openPanel(), { timeout: 5000, label: 'ปิดการตั้งค่า Agent' });
     await sleep(500);
   }
 
@@ -1436,7 +1474,7 @@
     await agentOn_();
     const openPanel = () => {
       const panel = agentPanel();
-      return visible(panel) && /Agent settings|การตั้งค่า Agent/i.test(text(panel).slice(0, 120)) ? panel : null;
+      return visible(panel) && (/Agent settings|การตั้งค่า Agent/i.test(text(panel).slice(0, 120)) || $$('button.image-defaults-row', panel).some(visible) || $$('label.radio-option', panel).some(visible)) ? panel : null;
     };
     if (!openPanel()) {
       const settings = await waitFor(agentSettingsTrigger, { label: 'ปุ่ม Settings ข้าง Agent' });
@@ -1452,7 +1490,7 @@
     }
     await waitFor(openPanel, { label: 'Agent settings' });
     await waitSettled(openPanel);
-    if ($$('button.image-defaults-row', openPanel() ?? document).length) return configureAgentRows(model, ratio, openPanel);
+    if ($$('button.image-defaults-row', openPanel() ?? document).some(visible) || $$('label.radio-option', openPanel() ?? document).some(visible)) return configureAgentRows(model, ratio, openPanel);
     // query ใหม่ทุกครั้ง — แผงวาดใหม่แล้ว element เดิมหลุดจากหน้า
     const read = () => {
       const panel = openPanel();
@@ -1466,53 +1504,31 @@
       const buttons = $$('button[role="radio"]', panel).filter(inImage);
       const never = $$('mat-radio-button', panel).find((r) => AL.never.test(text(r)));
       const modelBtn = byAria(AL.imageModel, panel)[0];
-      const checked = (re) => text(buttons.find((b) => b.getAttribute('aria-checked') === 'true' && re.test(text(b)))).split(' ').pop();
+      const checked = (re) => {
+        const selected = buttons.filter(visible).filter((b) => b.getAttribute('aria-checked') === 'true' && re.test(text(b)));
+        return selected.length === 1 ? text(selected[0]).split(' ').pop() : '';
+      };
       return {
-        panel, buttons, modelBtn,
+        panel, buttons, modelBtn, inImage,
         neverInput: never?.querySelector('input[type="radio"]'),
         state: {
           confirm: never?.querySelector('input')?.checked ? 'Never' : 'Always',
-          ratio: checked(/:/),
+          ratio: currentFlowRatio(panel, inImage),
           count: checked(/(^|\s)x\d$/),
           model: text(modelBtn).replace(/arrow_drop_down/, '').replace(/^\S+\s/, '').trim(),
         },
       };
     };
-    const ok = (st) => st.confirm === 'Never' && st.ratio === ratio && st.count === 'x1' && sameModel(st.model, model);
-    for (let attempt = 1; attempt <= 4; attempt++) {
-      let cur = read();
-      if (!cur) throw new Error('แผง Agent settings ปิดไปเอง');
-      if (ok(cur.state)) break;
-      // ไม่ต้องยืนยันก่อนสร้าง → agent วาดต่อเนื่องเองทั้งชุด
-      if (cur.state.confirm !== 'Never' && cur.neverInput) {
-        realClick(cur.neverInput);
-        await sleep(400);
-      }
-      for (const label of [ratio, 'x1']) {
-        cur = read();
-        const btn = cur?.buttons.find((b) => text(b).split(' ').pop() === label);
-        if (!btn) throw new Error(`ไม่พบตัวเลือก ${label} ใน Agent settings`);
-        if (btn.getAttribute('aria-checked') !== 'true') {
-          realClick(btn);
-          await sleep(400);
-        }
-      }
-      cur = read();
-      if (cur && !sameModel(cur.state.model, model)) {
-        realClick(cur.modelBtn);
-        const item = await waitFor(() => $$('[role="menuitem"]').find((m) => visible(m) && sameModel(text(m), model)), {
-          timeout: 5000,
-          label: `เมนูโมเดล ${model}`,
-        }).catch(() => null);
-        if (item) realClick(item);
-        else escape();
-        await sleep(700);
-      }
-      await waitSettled(openPanel, { quietMs: 600, timeout: 5000 });
-      if (attempt === 4 && !ok(read()?.state ?? {})) {
-        const st = read()?.state ?? {};
-        throw new Error(`ตั้ง Agent settings ไม่สำเร็จ (ตอนนี้: ${st.confirm} · ${st.ratio} · ${st.count} · ${st.model}) — ตั้งเองในแผง Agent settings เป็น ไม่เลย · ${ratio} · x1 · ${model} แล้วกดบันทึก แล้วสั่งใหม่`);
-      }
+    await applyFlowSetting('Never', () => read()?.state.confirm === 'Never', () => read()?.neverInput, openPanel);
+    await setFlowModel(openPanel, () => read()?.state.model, () => read()?.modelBtn, model);
+    await setFlowRatio(openPanel, ratio, (el) => !!read()?.inImage(el));
+    await applyFlowSetting('x1', () => read()?.state.count === 'x1', () => {
+      const buttons = read()?.buttons.filter((b) => visible(b) && text(b).split(' ').pop() === 'x1') ?? [];
+      return buttons.length === 1 ? buttons[0] : null;
+    }, openPanel);
+    const st = read()?.state;
+    if (!st || st.confirm !== 'Never' || !sameModel(st.model, model) || st.ratio !== ratio || st.count !== 'x1') {
+      throw new Error('Agent settings เปลี่ยนระหว่างตั้งค่า — หยุดก่อนส่ง prompt');
     }
     // Flow ไม่ตอบสนองต่อ click แบบสังเคราะห์ของปุ่มนี้ แม้ตัวเลือกในแผงจะเปลี่ยนแล้ว
     // กดจริงและตรวจว่าปุ่มไม่ถูก Side Panel บัง ก่อนถือว่าบันทึกสำเร็จ

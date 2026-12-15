@@ -63,10 +63,11 @@ function run(flow, model = 'Nano Banana 2 Lite', ratio = '4:3') {
     $$: (sel, root) => [...(root?.querySelectorAll?.(sel) ?? [])],
     realClick: (el) => el.click(),
     sleep: async () => {},
+    waitSettled: async (getRoot) => getRoot(),
     escape: () => {},
     waitFor: async (fn) => {
       const v = fn();
-      if (!v) throw new Error('timeout');
+      if (!v) throw Object.assign(new Error('timeout'), { code: 'FLOW_WAIT_TIMEOUT' });
       return v;
     },
     agentPanel: () => flow.panel,
@@ -75,7 +76,7 @@ function run(flow, model = 'Nano Banana 2 Lite', ratio = '4:3') {
   vm.runInContext(
     `${between('  const modelKey = (s) => {', '  const isNanoBanana')}
 ${between('  const AL = {', '  const agentPanel = ')}
-${between('  async function configureAgentRows(', '  async function configureAgent(model, ratio)')}
+${between('  function settingTimeout(', '  async function configureAgent(model, ratio)')}
 globalThis.go = (m, r) => configureAgentRows(m, r, () => {
   const p = agentPanel();
   return visible(p) && /Agent settings|การตั้งค่า Agent/i.test(text(p).slice(0, 120)) ? p : null;
@@ -103,7 +104,7 @@ test('ค่าถูกอยู่แล้ว ไม่กดเปลี่�
 });
 
 test('ไม่มีรุ่นที่ขอในรายการ = หยุดพร้อมบอกชื่อรุ่น ไม่ปล่อยให้ Agent วาดด้วยรุ่นที่เสียเครดิต', async () => {
-  await assert.rejects(run(fakeFlow(), 'Imagen 9'), /ไม่พบโมเดล Imagen 9/);
+  await assert.rejects(run(fakeFlow(), 'Imagen 9'), /Imagen 9/);
 });
 
 test('ปุ่มเปิดแผงรู้จัก agent-action-button และ configureAgent แยกไปใช้แผงรุ่นใหม่เมื่อเห็นแถวค่าเริ่มต้น', () => {
@@ -111,4 +112,8 @@ test('ปุ่มเปิดแผงรู้จัก agent-action-button �
   assert.match(trigger, /button\.agent-action-button/);
   const cfg = between('  async function configureAgent(model, ratio) {', '    const read = () => {');
   assert.match(cfg, /button\.image-defaults-row[\s\S]*return configureAgentRows\(model, ratio, openPanel\)/);
+});
+
+test('an Agent panel left on its image subpage returns to the confirmation row before setting defaults', async () => {
+  const flow = fakeFlow({ page: 'sub' }); await run(flow); assert.equal(flow.s.confirm, 'ไม่เลย'); assert.equal(flow.s.model, 'Nano Banana 2 Lite'); assert.equal(flow.s.count, 'x1'); assert.equal(flow.s.page, 'closed');
 });
