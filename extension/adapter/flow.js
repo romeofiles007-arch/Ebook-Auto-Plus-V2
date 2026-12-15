@@ -22,7 +22,7 @@
    * แท็บ Flow ที่เปิดค้างไว้ก่อนรีโหลดส่วนขยายยังรันตัวขับรุ่นเก่าต่อ (เจอจริง: แก้แล้วยังขึ้นข้อความแบบเก่า)
    * service worker เห็นรุ่นไม่ตรงจะโหลดแท็บใหม่ให้เอง
    */
-  const ADAPTER_REV = 20;
+  const ADAPTER_REV = 21;
 
   /**
    * ตัวขับที่ถูกตัดขาด (กดโหลดส่วนขยายใหม่ระหว่างงาน) ยังวิ่งงานค้างต่อในหน้าเดิมได้ แล้วชนกับตัวขับใหม่ในหน้าเดียวกัน
@@ -338,9 +338,25 @@
   };
   const inProject = () => /\/project\//.test(location.pathname);
 
+  function projectsTab() {
+    return $$('button, [role="tab"]').find((b) => visible(b) &&
+      /^(?:grid_view\s*)?(?:Projects|โปรเจ็กต์|โปรเจกต์|โครงการ)$/i.test(text(b)));
+  }
+
   async function openProject() {
     if (inProject()) return;
-    const btn = await waitFor(SEL.newProject, { timeout: 30000, label: 'ปุ่มโปรเจ็กต์ใหม่' });
+    // Flow opens on Quick Flows; switch to Projects once while the list loads.
+    let switched = false;
+    const btn = await waitFor(() => {
+      const create = SEL.newProject();
+      if (create) return create;
+      const tab = !switched && projectsTab();
+      if (tab && tab.getAttribute('aria-selected') !== 'true') {
+        switched = true;
+        tab.click();
+      }
+      return null;
+    }, { timeout: 30000, label: 'ปุ่มโปรเจ็กต์ใหม่' });
     realClick(btn);
     await waitFor(inProject, { timeout: 30000, label: 'project ใหม่' });
     await waitFor(SEL.editor, { timeout: 30000, label: 'ช่องพิมพ์ของ project' });
@@ -2142,7 +2158,7 @@
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === 'flow.ping') {
       const signIn = $$('a, button').some((el) => visible(el) && /^\s*sign in\s*$|^\s*เข้าสู่ระบบ\s*$/i.test(text(el)));
-      const looksIn = inProject() || !!SEL.newProject();
+      const looksIn = inProject() || !!SEL.newProject() || !!projectsTab();
       sendResponse({ ok: true, rev: ADAPTER_REV, url: location.href, loggedIn: signIn ? false : looksIn ? true : null, busy, stage, translated: pageTranslated() });
       return;
     }
