@@ -80,6 +80,7 @@
   <div class="headerRight">
     <div id="mode" class="mode hidden"></div>
     <div id="status" class="status">พร้อม</div>
+    <button id="quickTestBook" type="button" class="inline" title="เลือกโหมดและตั้งค่าใน Studio ก่อนกด ระบบจะสร้างเล่มสั้นตามค่าที่เลือก" disabled>ทดสอบเล่ม</button>
     <label class="soundToggle" title="เสียงสั้น ๆ เมื่องานเสร็จ หรือเมื่อระบบต้องการให้คุณมาจัดการ"><input type="checkbox" id="soundOn" checked><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg>เสียงแจ้งเตือน</label>
     <button id="checkUpdate" type="button" class="inline" title="ตรวจว่ามีเวอร์ชันใหม่บน GitHub หรือยัง"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg>ตรวจหาอัปเดต</button>
     <button id="newBook" type="button" class="inline"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg>เล่มใหม่</button>
@@ -92,6 +93,7 @@
   <div id="updateText" class="updateText"></div>
   <div class="updateActions">
     <button id="updateNow" type="button" class="updateLink hidden">อัปเดตเลย</button>
+    <button id="updateFolder" type="button" class="updateLink subtle hidden">เลือกโฟลเดอร์ใหม่</button>
     <a id="updateDownload" class="updateLink subtle" target="_blank" rel="noopener">ดาวน์โหลดเวอร์ชันใหม่ (ZIP)</a>
     <a id="updateChanges" class="updateLink subtle" target="_blank" rel="noopener">ดูว่ามีอะไรเปลี่ยน</a>
     <button id="updateDismiss" type="button" class="inline">ปิด</button>
@@ -152,6 +154,7 @@
     </button>
   </div>
   <div id="modePickerNote" class="muted"></div>
+  <p class="muted" data-step="mode">เลือกโหมดและปรับค่าที่ต้องการก่อนกด “ทดสอบเล่ม” ระบบจะใช้ค่าเหล่านั้นกับเล่มสั้น</p>
 
   <ol id="stepGuide" class="stepGuide" data-step="never">
     <li data-step="setup"><b>1 · ตั้งค่าเล่มให้ครบก่อน</b><span>ผู้อ่าน · โทน · จำนวนหน้า · ภาษา · โหมดเนื้อหา — ทุกค่าถูกล็อกเข้าไปในสารบัญ</span></li>
@@ -934,6 +937,11 @@
       <span class="t"><b>ผลตรวจจากบรรณาธิการ</b><span id="reviewSummary" class="muted"></span></span>
       <svg class="i chev" aria-hidden="true"><use href="#i-right"/></svg>
     </button>
+    <div class="reviewLegend" aria-label="ความหมายของสถานะ">
+      <span class="reviewStatus ok">ตรวจแล้ว</span>
+      <span class="reviewStatus warn">ข้อเสนอแนะ / รอตรวจ</span>
+      <span class="reviewStatus fail">ควรแก้ก่อนส่งออก</span>
+    </div>
     <div id="reviewList" class="reviewList hidden"></div>
   </div>
 
@@ -941,9 +949,13 @@
     <div id="secList" class="secList"></div>
     <div class="secPane">
       <div id="secTitle" class="cardTitle">เลือกตอนทางซ้ายเพื่อแก้</div>
-      <textarea id="secBody" spellcheck="false" placeholder="เนื้อหาของตอนที่เลือก"></textarea>
+      <div class="secBodyFrame">
+        <textarea id="secBody" spellcheck="false" placeholder="เนื้อหาของตอนที่เลือก"></textarea>
+        <div id="secHighlights" aria-hidden="true"></div>
+      </div>
       <div class="row">
         <span id="secStat" class="muted"></span>
+        <button id="secRecheck" class="hidden" type="button">ตรวจบทนี้อีกครั้ง</button>
         <button id="secHistory"><svg class="i" aria-hidden="true"><use href="#i-history"/></svg>ประวัติตอน</button>
         <button id="secRegen"><svg class="i" aria-hidden="true"><use href="#i-pen"/></svg>ให้ AI เขียนตอนนี้ใหม่</button>
         <button id="secSave"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>บันทึกตอนนี้</button>
@@ -957,6 +969,7 @@
     <span class="muted">แก้ตอนไหนก็ได้ แล้วกดนับหน้าใหม่ พอใจแล้วค่อยไปต่อ</span>
     <button id="proceed" class="primary inline next">ถัดไป: เตรียม Prompt ปกและ Phase 2 <svg class="i" aria-hidden="true"><use href="#i-right"/></svg></button>
   </div>
+  <button id="editorBackToShelf" class="hidden" type="button"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg>กลับไปชั้นหนังสือ</button>
 </section>
 
 <section id="imagePhase" class="card hidden">

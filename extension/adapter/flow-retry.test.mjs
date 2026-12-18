@@ -106,8 +106,9 @@ test('Flow Agent: ภาพประกอบแนบต้นแบบคร�
 test('Flow Agent: เลือก Settings ข้างปุ่ม Agent และหยุดก่อนคลิกเมื่อเป้าหมายถูกบัง', () => {
   assert.match(src, /const agentSettingsTrigger = \(\) => \{/);
   assert.match(src, /for \(let root = chip\.parentElement; root && root !== document\.body; root = root\.parentElement\)/);
-  assert.match(src, /\['Settings', 'การตั้งค่า'\]\.includes\(button\.getAttribute\('title'\)\)/);
-  assert.match(src, /\['Settings', 'การตั้งค่า'\]\.includes\(text\(button\)\)/);
+  assert.match(src, /const labels = \['Settings', 'การตั้งค่า', 'Agent settings', 'การตั้งค่า Agent'\]/);
+  assert.match(src, /labels\.includes\(button\.getAttribute\('title'\)\)/);
+  assert.match(src, /labels\.includes\(text\(button\)\)/);
   assert.match(src, /button\.matches\('button\.settings-trigger-button'\)/);
   assert.match(src, /if \(settings\.length === 1\) return settings\[0\];/);
   assert.match(src, /if \(root\.matches\('flow-prompt-box, flow-base-prompt-box'\) \|\| \(editor && root\.contains\(editor\)\)\) break;/);

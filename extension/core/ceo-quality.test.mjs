@@ -62,11 +62,17 @@ test('legacy skipped review blocks export, untouched legacy reviews retain behav
   }
 });
 
-test('nonfiction export is blocked while verified editorial issues remain',()=>{
+test('เกณฑ์ตรวจเล่มแยกคำแนะนำด้านภาษาจากปัญหาความต่อเนื่อง',()=>{
   const base={contentMode:'prose',runConsistency:true,targetPages:24,typography:{marginsMm:{inner:20}},trim:{widthMm:148,heightMm:210},
     outline:{chapters:[{n:1,sections:[{id:'1.1'}]}]}};
   const bad={...base,review:{1:{coverage:{sections:1,reviewed:1,missed:[]},readability_issues:[{section:'1.1',what:'คำกว้าง'}]}}};
-  assert.equal(preflight({book:bad,sections:[{id:'1.1',md:'เนื้อหา'}],pages:24}).checks.find(x=>x.id==='editorial_issues').level,'fail');
+  const editorial = book => preflight({book,sections:[{id:'1.1',md:'เนื้อหา'}],pages:24}).checks;
+  assert.equal(editorial(bad).find(x=>x.id==='editorial_issues').level,'warn');
+  const blocking = {...base, review:{1:{coverage:bad.review[1].coverage, continuity_issues:[{section:'1.1',what:'ลำดับข้อมูลขัดกัน'}]}}};
+  assert.equal(editorial(blocking).find(x=>x.id==='editorial_issues').level,'fail');
+  const stale = {...base, review:{1:{...blocking.review[1], needsRecheck:true}}};
+  assert.equal(editorial(stale).find(x=>x.id==='editorial_stale').level,'warn');
+  assert.equal(editorial(stale).some(x=>x.id==='editorial_issues'),false);
   const good={...base,review:{1:{coverage:{sections:1,reviewed:1,missed:[]},readability_issues:[],duplicates:[],term_conflicts:[],unpaid_promises:[]}}};
   assert.equal(preflight({book:good,sections:[{id:'1.1',md:'เนื้อหา'}],pages:24}).checks.find(x=>x.id==='editorial_issues').level,'ok');
 });

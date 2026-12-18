@@ -82,7 +82,7 @@ test('ObjectURL ต้องถูกคืนก่อนวาดใหม่ 
 test('คลิกเล่ม = เปิดรายละเอียด พร้อมปุ่มที่ทำอะไรกับเล่มนั้นได้จริง', () => {
   assert.match(html, /id="projectDetail"/);
   const d = js.slice(js.indexOf('async function openProjectDetail('), js.indexOf('/**\n * แก้ชื่อโครงการที่บันทึกไว้'));
-  assert.match(d, /openSavedProject\(id\)/);   // เปิดและแก้ไข
+  assert.match(d, /openSavedProject\(id, \{ fromShelf: true \}\)/);
   assert.match(d, /renameSavedProject\(id\)/);
   assert.match(d, /deleteSavedProject\(id\)/);
   assert.match(d, /data-detail-close/);         // ปิดแล้วกลับไปเห็นชั้นเต็ม
@@ -95,7 +95,7 @@ test('เล่มที่กำลังเปิดอยู่ต้อง�
 });
 
 test('เล่มที่ถูกลบไปแล้ว ต้องไม่ค้างเป็นรายละเอียดที่เปิดอยู่', () => {
-  assert.match(js, /if \(shelfSelected && rows\.some\(\(r\) => r\.id === shelfSelected\)\) openProjectDetail/);
+  assert.match(js, /if \(shelfSelected && rows\.some\(\(r\) => r\.id === shelfSelected\)\) await openProjectDetail/);
   assert.match(js, /else \$\('projectDetail'\)\.classList\.add\('hidden'\)/);
 });
 

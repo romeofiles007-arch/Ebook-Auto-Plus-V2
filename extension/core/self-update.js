@@ -20,6 +20,7 @@ export const rawUrl = (path) =>
 const PREFIX = 'extension/';
 /** ของผู้ใช้ที่อยู่ในโฟลเดอร์ส่วนขยาย — ไม่ใช่ซอร์สโค้ด ห้ามแตะ (ตรงกับ .gitignore) */
 const USER_DATA = ['Ebook Projects/'];
+const WORKSPACE_MARKER = '.ebook-plus-workspace';
 
 export async function gitBlobSha(bytes) {
   const head = new TextEncoder().encode(`blob ${bytes.length}\0`);
@@ -35,7 +36,7 @@ export function extensionEntries(treeJson) {
   return (treeJson?.tree || [])
     .filter((e) => e.type === 'blob' && e.path.startsWith(PREFIX))
     .map((e) => ({ path: e.path.slice(PREFIX.length), sha: e.sha, size: e.size }))
-    .filter((e) => e.path && !USER_DATA.some((p) => e.path.startsWith(p)));
+    .filter((e) => e.path && e.path !== WORKSPACE_MARKER && !USER_DATA.some((p) => e.path.startsWith(p)));
 }
 
 const notFound = (e) => e?.name === 'NotFoundError' || e?.name === 'TypeMismatchError';
@@ -43,6 +44,27 @@ const notFound = (e) => e?.name === 'NotFoundError' || e?.name === 'TypeMismatch
 async function hasEntry(dir, name) {
   for await (const key of dir.keys()) if (key === name) return true;
   return false;
+}
+
+function workspaceUpdateError() {
+  return Object.assign(new Error('Ebook Plus โหลดจากโฟลเดอร์ซอร์สที่ใช้ Git ให้นำอัปเดตเข้าผ่าน Git เพื่อเก็บโค้ดที่แก้ไว้ในเครื่อง'), { code: 'source_checkout' });
+}
+
+async function assertWritableInstall(dir) {
+  if (await hasEntry(dir, WORKSPACE_MARKER) || await hasEntry(dir, '.git')) throw workspaceUpdateError();
+}
+
+function packageHasFile(packageDir, fileName) {
+  return new Promise((resolve, reject) => {
+    packageDir.getFile(fileName, { create: false }, () => resolve(true), (error) => {
+      if (notFound(error)) resolve(false);
+      else reject(error);
+    });
+  });
+}
+
+export async function assertInstalledPackageMayUpdate(packageDir) {
+  if (await packageHasFile(packageDir, WORKSPACE_MARKER)) throw workspaceUpdateError();
 }
 
 async function readManifest(dir) {
@@ -60,13 +82,15 @@ async function readManifest(dir) {
  * เพราะเครื่องพัฒนาอาจมีงานที่ยังไม่ commit ซึ่งการเขียนทับจะลบทิ้งเงียบ ๆ
  */
 export async function resolveExtensionDir(dir, expectedName) {
-  if (await hasEntry(dir, '.git'))
-    throw new Error('โฟลเดอร์นี้เป็นซอร์สโค้ดที่ใช้ git — อัปเดตด้วย git pull แทน ปุ่มนี้สำหรับเครื่องที่ติดตั้งจาก ZIP');
-  let m = await readManifest(dir);
+  await assertWritableInstall(dir);
+  const m = await readManifest(dir);
   if (!m) {
     try {
       const inner = await dir.getDirectoryHandle('extension');
-      if ((await readManifest(inner))?.name === expectedName) return inner;
+      if ((await readManifest(inner))?.name === expectedName) {
+        await assertWritableInstall(inner);
+        return inner;
+      }
     } catch (e) {
       if (!notFound(e)) throw e;
     }
@@ -74,6 +98,17 @@ export async function resolveExtensionDir(dir, expectedName) {
   if (m?.name !== expectedName)
     throw new Error(`โฟลเดอร์ที่เลือกไม่ใช่โฟลเดอร์ของ ${expectedName} — เลือกโฟลเดอร์ที่ใช้ตอน Load unpacked (มีไฟล์ manifest.json อยู่ข้างใน)`);
   return dir;
+}
+
+/** ไฟล์ชั่วคราวต้องมองเห็นได้จากโฟลเดอร์ที่ Chrome โหลดอยู่ แม้สำเนาอื่นจะมี manifest เหมือนกัน */
+export async function isInstalledExtensionDir(dir, packageDir) {
+  const marker = `ebook-plus-update-${crypto.randomUUID()}.tmp`;
+  await dir.getFileHandle(marker, { create: true });
+  try {
+    return await packageHasFile(packageDir, marker);
+  } finally {
+    await dir.removeEntry(marker);
+  }
 }
 
 async function fileAt(root, path, { create = false } = {}) {
@@ -100,6 +135,7 @@ async function localSha(root, entry) {
  * onProgress(ข้อความ) ใช้บอกความคืบหน้าบนจอ
  */
 export async function applyUpdate({ dir, fetcher = fetch, onProgress = () => {} }) {
+  await assertWritableInstall(dir);
   onProgress('กำลังอ่านรายการไฟล์จาก GitHub...');
   const res = await fetcher(`${TREE_URL}&t=${Date.now()}`, { cache: 'no-store' });
   if (!res.ok) throw new Error(`อ่านรายการไฟล์จาก GitHub ไม่ได้ (HTTP ${res.status}) — ลองใหม่ภายหลัง`);

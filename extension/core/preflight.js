@@ -8,6 +8,7 @@ import { ZWSP } from './thai.js';
 import { findUndrawable } from './glyphs.js';
 import { authorRefSummary } from './imageRef.js';
 import { referenceProblem, referenceLines } from './references.js';
+import { bookIssues, isBlockingEditorialIssue } from './review.js';
 
 const KDP_MIN_PAGES = 24;
 
@@ -26,19 +27,20 @@ export function preflight({ book, sections, pages, assetNames = [] }) {
     const missing = expected.filter((n) => !book.review?.[n]);
     if (missing.length) fail('review_missing', 'ยังไม่มีผลตรวจบรรณาธิการครบทุกบท', `ยังไม่ได้ตรวจบท ${missing.join(', ')}`);
 
-    const unresolved = Object.entries(book.review || {}).flatMap(([chapter, review]) => [
-      ...(review?.duplicates || []),
-      ...(review?.term_conflicts || []),
-      ...(review?.continuity_issues || []),
-      ...(review?.unpaid_promises || []),
-      ...(review?.readability_issues || []),
-    ].map((issue) => ({ chapter, issue })));
-    if (unresolved.length) fail(
-      'editorial_issues',
-      `ยังมีปัญหาเนื้อหาค้าง ${unresolved.length} จุด`,
-      `แก้และตรวจยืนยันใหม่ก่อนส่งออก · บทที่เกี่ยวข้อง ${[...new Set(unresolved.map((x) => x.chapter))].join(', ')}`,
+    const stale = expected.filter((n) => book.review?.[n]?.needsRecheck);
+    const unresolved = bookIssues(book.review).chapters.flatMap((c) =>
+      c.issues.filter((issue) => issue.counted && !stale.includes(issue.chapter)),
     );
-    else if (!missing.length && !incompleteReviews.length) ok('editorial_issues', 'ตรวจ แก้ และยืนยันเนื้อหาครบแล้ว');
+    const blocking = unresolved.filter((issue) => isBlockingEditorialIssue(issue.kind));
+    const suggestions = unresolved.length - blocking.length;
+    if (blocking.length) fail(
+      'editorial_issues',
+      `ควรแก้ความต่อเนื่องหรือเนื้อหาที่ยังขาด ${blocking.length} จุด`,
+      `เปิดผลตรวจที่บท ${[...new Set(blocking.map((issue) => issue.chapter))].join(', ')} แล้วตรวจซ้ำหลังแก้`,
+    );
+    else if (suggestions) warn('editorial_issues', `มีข้อเสนอปรับภาษาและเนื้อหา ${suggestions} จุด`, 'เปิดผลตรวจเพื่อเลือกแก้เฉพาะจุดที่ต้องการ');
+    else if (!stale.length && !missing.length && !incompleteReviews.length) ok('editorial_issues', 'ตรวจ แก้ และยืนยันเนื้อหาครบแล้ว');
+    if (stale.length) warn('editorial_stale', 'มีบทที่แก้แล้วรอตรวจซ้ำ', `ตรวจบท ${stale.join(', ')} เพื่ออัปเดตสถานะ`);
   }
   if (book.contentMode === 'items' && book.itemQuality?.passed === false) {
     const deferred = book.automation?.mode === 'full' && book.itemQuality.deferred && !book.itemQuality.pending;

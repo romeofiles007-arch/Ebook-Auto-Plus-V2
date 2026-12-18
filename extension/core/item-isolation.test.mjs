@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import { isItemBook, syncItemEdit, itemReviewView } from './item-edit.js';
+import { chapterReviewComplete, markChapterReviewStale } from './review.js';
 import { buildItemsDocument } from '../typeset/template.js';
 import * as I from './items.js';
 import { duplicateItems, reviewGroups, itemReviewPrompt, reviewIssues, itemDigest, itemVerdictKey } from './item-quality.js';
@@ -21,7 +22,7 @@ test('item edits and restoration update render text and require a new review', a
   const book=sampleBook(); book.itemQuality={passed:true};
   const row={id:'1.1',kind:'item',md:'Original',text:'Original'};
   let saved;
-  const persist=fn('persistSectionEdit',{book,syncItemEdit,isItemBook,db:{saveSection:async(_,s)=>{saved={...s}},saveBook:async()=>{}},syncSharedProject:async()=>{},renderReviewPanel(){},renderSecReview(){}});
+  const persist=fn('persistSectionEdit',{book,syncItemEdit,isItemBook,markChapterReviewStale,db:{saveSection:async(_,s)=>{saved={...s}},saveBook:async()=>{}},syncSharedProject:async()=>{},renderReviewPanel(){},renderSecReview(){}});
   const nodes={secBody:{value:'Edited'},secStat:{},secHistory:{}};
   await fn('saveSection',{book,selected:row.id,sections:[row],$:id=>nodes[id],countUnits:s=>s.length,persistSectionEdit:persist,renderSecList(){}})();
   assert.equal(saved.text,'Edited'); assert.equal(book.itemQuality.pending,true);
@@ -36,8 +37,25 @@ for (const contentMode of ['prose','fiction',undefined]) test(`${contentMode}: p
   const book={id:'b',contentMode,itemQuality:{passed:true}};
   const row={id:'1.1',kind:'section',md:'Edited',text:'Untouched'};
   const initial=structuredClone(book); let saved;
-  await fn('persistSectionEdit',{book,syncItemEdit,isItemBook,db:{saveSection:async(_,s)=>{saved={...s}},saveBook:async()=>{}},syncSharedProject:async()=>{},renderReviewPanel(){throw Error('item UI called')},renderSecReview(){throw Error('item UI called')}})(row);
+  await fn('persistSectionEdit',{book,syncItemEdit,isItemBook,markChapterReviewStale,db:{saveSection:async(_,s)=>{saved={...s}},saveBook:async()=>{}},syncSharedProject:async()=>{},renderReviewPanel(){throw Error('item UI called')},renderSecReview(){throw Error('item UI called')}})(row);
   assert.equal(saved.text,'Untouched'); assert.deepEqual(book,initial);
+});
+
+test('manual prose editing keeps findings available and marks the chapter for recheck', async () => {
+  const findings = [{ section: '1.1', what: 'ข้อความกำกวม' }];
+  const result = { coverage: { sections: 1, reviewed: 1, missed: [] }, readability_issues: findings };
+  const book = { id: 'b', contentMode: 'prose', review: { 1: result } };
+  const redraws = [];
+  assert.equal(chapterReviewComplete(result), true);
+  await fn('persistSectionEdit', {
+    book, syncItemEdit, isItemBook, markChapterReviewStale,
+    db: { saveSection: async () => {}, saveBook: async (saved) => assert.equal(saved.review[1].needsRecheck, true) },
+    syncSharedProject: async () => {}, renderReviewPanel: () => redraws.push('book'),
+    renderSecReview: (id) => redraws.push(id),
+  })({ id: '1.1', md: 'ข้อความที่แก้แล้ว' });
+  assert.equal(chapterReviewComplete(result), false);
+  assert.equal(result.readability_issues, findings);
+  assert.deepEqual(redraws, ['book', '1.1']);
 });
 
 test('regenerate an item uses its theme and sentinel, preserves history, respects locks',async()=>{

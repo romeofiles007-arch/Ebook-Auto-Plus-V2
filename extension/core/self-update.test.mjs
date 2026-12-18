@@ -3,7 +3,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gitBlobSha, extensionEntries, applyUpdate, resolveExtensionDir, rawUrl } from './self-update.js';
+import { gitBlobSha, extensionEntries, applyUpdate, assertInstalledPackageMayUpdate, isInstalledExtensionDir, resolveExtensionDir, rawUrl } from './self-update.js';
 
 const enc = (s) => new TextEncoder().encode(s);
 
@@ -20,6 +20,7 @@ test('เอาเฉพาะไฟล์ในโฟลเดอร์ extensi
       { path: 'extension/manifest.json', type: 'blob', sha: 'c', size: 2 },
       { path: 'extension/ui/panel.js', type: 'blob', sha: 'd', size: 3 },
       { path: 'extension/Ebook Projects/x.json', type: 'blob', sha: 'e', size: 4 },
+      { path: 'extension/.ebook-plus-workspace', type: 'blob', sha: 'f', size: 4 },
     ],
   });
   assert.deepEqual(list.map((e) => e.path), ['manifest.json', 'ui/panel.js']);
@@ -43,6 +44,7 @@ function fakeDir(files = {}, name = 'extension') {
     async getFileHandle(n, { create = false } = {}) {
       const p = `${prefix}${n}`;
       if (!(p in files) && !create) throw Object.assign(new Error('nf'), { name: 'NotFoundError' });
+      if (!(p in files)) files[p] = new Uint8Array();
       return {
         kind: 'file',
         async getFile() {
@@ -53,6 +55,9 @@ function fakeDir(files = {}, name = 'extension') {
           return { write: async (d) => { files[p] = new Uint8Array(d); writes.push(p); }, close: async () => {} };
         },
       };
+    },
+    async removeEntry(n) {
+      delete files[`${prefix}${n}`];
     },
     async *keys() {
       const seen = new Set();
@@ -110,5 +115,42 @@ test('เลือกโฟลเดอร์ผิด = ปฏิเสธ · �
 
 test('โฟลเดอร์ซอร์สโค้ดที่มี .git = ปฏิเสธ (ไม่เขียนทับงานที่ยังไม่ commit)', async () => {
   const repo = fakeDir({ '.git/HEAD': enc('ref'), 'extension/manifest.json': enc(manifest('0.2.4')) }, 'repo');
-  await assert.rejects(resolveExtensionDir(repo.root, 'Ebook Plus'), /git/);
+  await assert.rejects(resolveExtensionDir(repo.root, 'Ebook Plus'), { code: 'source_checkout' });
+});
+
+function packageRoot(files) {
+  return {
+    getFile(name, _options, found, missing) {
+      if (name in files) found();
+      else missing(new DOMException('หาไม่เจอ', 'NotFoundError'));
+    },
+  };
+}
+
+test('ตรวจผ่านเฉพาะโฟลเดอร์ที่ Chrome โหลดอยู่ แม้สำเนาอื่นมี manifest เหมือนกัน', async () => {
+  const installed = fakeDir({ 'manifest.json': enc(manifest('0.2.4')) });
+  const copy = fakeDir({ ...installed.files });
+  const packageDir = packageRoot(installed.files);
+
+  assert.equal(await isInstalledExtensionDir(installed.root, packageDir), true);
+  assert.equal(await isInstalledExtensionDir(copy.root, packageDir), false);
+  assert.deepEqual(Object.keys(installed.files), ['manifest.json']);
+  assert.deepEqual(Object.keys(copy.files), ['manifest.json']);
+
+  const unreadable = { getFile: (_name, _options, _found, fail) => fail(new DOMException('อ่านไม่ได้', 'SecurityError')) };
+  await assert.rejects(isInstalledExtensionDir(installed.root, unreadable), { name: 'SecurityError' });
+  assert.deepEqual(Object.keys(installed.files), ['manifest.json']);
+});
+
+test('โฟลเดอร์ extension ของซอร์สถูกป้องกันทั้งจากหน้า Studio และทางส่งไฟล์ตรง', async () => {
+  const local = { 'manifest.json': enc(manifest('0.2.4')), '.ebook-plus-workspace': enc('git'), 'ui/studio.js': enc('local change') };
+  const dir = fakeDir(local);
+  await assert.rejects(assertInstalledPackageMayUpdate(packageRoot(local)), { code: 'source_checkout' });
+  await assert.rejects(resolveExtensionDir(dir.root, 'Ebook Plus'), { code: 'source_checkout' });
+  const parent = fakeDir(Object.fromEntries(Object.entries(local).map(([key, value]) => [`extension/${key}`, value])));
+  await assert.rejects(resolveExtensionDir(parent.root, 'Ebook Plus'), { code: 'source_checkout' });
+  await assert.rejects(applyUpdate({ dir: dir.root, fetcher: () => assert.fail('ต้องหยุดก่อนส่งคำขอ GitHub') }), { code: 'source_checkout' });
+  assert.deepEqual(dir.writes, []);
+  assert.deepEqual(local['ui/studio.js'], enc('local change'));
+  await assertInstalledPackageMayUpdate(packageRoot({ 'manifest.json': local['manifest.json'] }));
 });

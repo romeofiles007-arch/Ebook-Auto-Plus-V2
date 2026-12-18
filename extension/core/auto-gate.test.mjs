@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const studio = await readFile(new URL('../ui/studio.js', import.meta.url), 'utf8');
-const gate = studio.slice(studio.indexOf('async function openEditor()'), studio.indexOf('const cmpId ='));
+const gate = studio.slice(studio.indexOf('async function openEditor('), studio.indexOf('const cmpId ='));
 
 test('ประตูตรวจต้นฉบับถามเจตนาของเล่มซ้ำ ไม่ใช่เชื่อธงของหน้าอย่างเดียว', () => {
   const restore = gate.indexOf("if (!fullAutoRunning && unattended && book?.automation?.mode === 'full')");

@@ -5,6 +5,8 @@
  */
 
 import * as db from '../core/db.js';
+import { makeQuickTestBook } from '../core/quick-test-book.js';
+import { publishFlowRoutes } from '../core/flow.js';
 import { planFlowImageRepair } from '../core/image-repair.js';
 import { mountRunStatus } from './run-status.js';
 import { FICTION_THEMES, syncFictionTheme } from './fiction-themes.js';
@@ -76,7 +78,7 @@ import {
   formatCost,
 } from '../core/pricing.js';
 import { TRIM_PRESETS, estimateTurns, targetPhysicalPages } from '../core/budget.js';
-import { bookIssues, issuesBySection, issuesForSection } from '../core/review.js';
+import { bookIssues, chapterOf, chapterReviewComplete, isBlockingEditorialIssue, issuesBySection, issuesForSection, markChapterReviewStale, reviewQuoteRange } from '../core/review.js';
 import { authorRefSummary } from '../core/imageRef.js';
 import {
   NO_CITATION_RULE,
@@ -116,7 +118,7 @@ import { syncCoverTextFlags } from '../core/cover-flags.js';
 import { cleanSource, SOURCE_LIMIT } from '../core/source-material.js';
 import { keepFigureMarkers } from '../core/figure-markers.js';
 import { checkForUpdate, recentChanges, DOWNLOAD_ZIP as UPDATE_DOWNLOAD_ZIP, CHANGES_URL as UPDATE_CHANGES_URL } from '../core/update-check.js';
-import { runSelfUpdate } from './self-update-ui.js';
+import { preloadUpdateDirectory, runSelfUpdate } from './self-update-ui.js';
 import { docxPlainText } from '../core/docx.js';
 import { pdfPlainText } from '../core/pdf-text.js';
 import * as W from '../core/workspace.js';
@@ -135,6 +137,7 @@ let sections = [];
 let assetNames = [];
 let selected = null;
 let eventCount = 0;
+let quickTestRunning = false;
 /**
  * บันทึกสั้น ๆ ล่าสุดไว้ในหน่วยความจำ สำหรับส่งให้ผู้คุมกระบวนการอ่านตอนงานติด
  * เก็บแค่ 30 บรรทัดเพราะทุก token ที่ส่งไปมีราคา และเก่ากว่านั้นไม่ช่วยตัดสินใจแล้ว
@@ -2669,7 +2672,7 @@ const transportOpts = (extra = {}, forBook = null) => ({
   ...extra,
 });
 
-/** โหมดทดสอบไม่ต้องไปยุ่งกับแท็บ ChatGPT เลย */
+/** เปิดแท็บสำหรับเล่มที่จะเริ่มตามแหล่งเขียนที่บันทึกไว้ */
 const focusChat = async (forBook = null) => {
   // ทาง API ไม่มีแท็บ ChatGPT ให้ต้องเรียกขึ้นมา การสลับหน้าต่างตอนนั้นมีแต่จะรบกวนคนใช้งาน
   if (useTextApi(forBook)) return;
@@ -2988,20 +2991,24 @@ function stopAutoPilot() {
   fullAutoRunning = false;
 }
 
-async function runFullAuto() {
-  // ปุ่มที่กดแล้วไม่มีอะไรเกิดขึ้นเลยคือปุ่มเสีย ต้องบอกเสมอว่าทำไมถึงยังกดไม่ได้
-  if (fullAutoRunning) {
-    status('โหมดอัตโนมัติกำลังทำงานอยู่แล้ว — กด "หยุด" ก่อนถ้าจะเริ่มรอบใหม่');
-    return;
-  }
-  if (machineBusy || hasPendingTurn()) return status('มีงานกำลังทำอยู่ กรุณารอให้งานนั้นจบก่อน');
-
+function enableAutoPilot() {
   fullAutoRunning = true;
   unattended = true; // ผู้ใช้สั่งให้เดินจนจบเอง ตัวกดทำต่อให้เองจึงมีสิทธิ์ทำงานตั้งแต่ตรงนี้
   ceoStopped = false; // เริ่มรอบใหม่ = ล้างคำตัดสินหยุดของผู้คุมจากรอบก่อน
   autoContinues = 0;
   autoContinueStep = '';
   autoContinueTotal = 0;
+}
+
+async function runFullAuto() {
+  // ปุ่มที่กดแล้วไม่มีอะไรเกิดขึ้นเลยคือปุ่มเสีย ต้องบอกเสมอว่าทำไมถึงยังกดไม่ได้
+  if (fullAutoRunning) {
+    status('โหมดอัตโนมัติกำลังทำงานอยู่แล้ว — กด "หยุด" ก่อนถ้าจะเริ่มรอบใหม่');
+    return;
+  }
+  if (quickTestRunning || machineBusy || hasPendingTurn()) return status('มีงานกำลังทำอยู่ กรุณารอให้งานนั้นจบก่อน');
+
+  enableAutoPilot();
   await clearImageGiveUp();
   runState('working', 'เริ่มอัตโนมัติ: เลือกหัวข้อ ชื่อ และสารบัญ');
   const button = $('fullAuto');
@@ -3122,6 +3129,7 @@ async function runFullAuto() {
  *   ผู้เรียกที่ถือธงอัตโนมัติต้องปลดธงเมื่อได้เท็จ ไม่งั้นธงจะค้างทั้งที่ไม่มีงานเดินอยู่เลย
  */
 async function create() {
+  if (quickTestRunning) return false;
   const requestedAutomatic = autoPilot();
   const topic = $('title').value.trim();
   if (!topic) {
@@ -3235,28 +3243,38 @@ async function create() {
     return false;
   }
   await saveCreatorDefaults();
+  await beginBook(readForm(), { withSetupMedia: true });
+  return true;
+}
 
+async function beginBook(draft, { withSetupMedia = false } = {}) {
   $('error').classList.add('hidden');
   $('done').classList.add('hidden');
   $('editor').classList.add('hidden');
+  $('imagePhase').classList.add('hidden');
+  $('resume').classList.add('hidden');
   $('start').classList.add('hidden');
   $('progress').classList.remove('hidden');
   $('create').disabled = true;
   eventCount = 0;
+  selected = null;
+  machine = null;
   renderSteps();
   setMacroStage('write');
 
-  book = readForm();
+  book = draft;
   book.automation = {mode: autoPilot() ? 'full' : 'guided', version:1};
   await db.saveBook(book);
-  // เล่มเพิ่งมี id — บันทึกรูปผู้เขียนที่อุ้มมาจากหน้าตั้งค่าเดี๋ยวนี้ ก่อนที่ขั้นสร้างภาพจะไปหามัน
-  await saveSetupAuthorPhoto();
-  await saveSetupCastPhotos();
+  if (withSetupMedia) {
+    await saveSetupAuthorPhoto();
+    await saveSetupCastPhotos();
+  }
   await syncSharedProject(book.id);
-  addEvent('system', 'เริ่มงาน', `${book.topic}\n${book.targetPages} หน้า · ${TRIM_PRESETS[book.trim.preset].label}`);
+  addEvent('system', book.quickTest ? 'เริ่มสร้างเล่มทดสอบ' : 'เริ่มงาน',
+    `${book.topic}\nเป้าเนื้อหา ${book.targetPages} หน้า · ${TRIM_PRESETS[book.trim.preset].label}`);
   status('กำลังเริ่มงาน');
 
-  await focusChat();
+  await focusChat(book);
   showRunningCost();
   makeMachine();
   try {
@@ -3264,7 +3282,6 @@ async function create() {
   } catch (e) {
     fail(e);
   }
-  return true;
 }
 
 async function runMachine() {
@@ -3376,6 +3393,7 @@ async function halted() {
   // Phase 2 ห้ามจบที่หน้า Progress เปล่า: ถ้าหยุด/สะดุดระหว่าง images
   // ให้ย้อนกลับมาที่ gate ซึ่งแสดงจำนวนภาพที่มี/ขาดและปุ่มเริ่มต่อทันที
   if (book?.job?.step === 'images') {
+    if (book.quickTest) unattended = false;
     // ต้องบันทึกว่าหยุดเพราะอะไรและเมื่อไร ก่อนจะเขียนทับสถานะเป็น paused
     // ไม่งั้นประตูจะโชว์ความล้มเหลวเก่าค้างไว้ แล้วผู้ใช้แยกไม่ออกระหว่าง
     // "กดแล้วไม่มีอะไรเกิดขึ้น" กับ "กดแล้วหยุดกลางทางเพราะเหตุนี้"
@@ -3590,6 +3608,7 @@ async function resumeGo({ byHuman = false } = {}) {
  * ไม่ลบข้อมูลอะไร — เล่มปัจจุบันถูกบันทึกไว้ในระบบแล้วตลอด กลับมาทำต่อได้ทาง "ดูประวัติโครงการ"
  */
 async function startNewBook() {
+  if (quickTestRunning) return status('กำลังทดสอบเล่ม กรุณารอให้งานจบหรือกดหยุดก่อน');
   const busy = machine && book?.job?.status === 'running';
   if (!ask(busy
     ? 'หยุดงานที่กำลังทำอยู่แล้วเริ่มเล่มใหม่หรือไม่? เล่มเดิมถูกบันทึกไว้แล้ว กลับมาทำต่อได้ภายหลังจาก "ดูประวัติโครงการ"'
@@ -3650,6 +3669,38 @@ async function startNewBook() {
   wizardGo('mode');
   $('start').scrollIntoView({ behavior: 'smooth' });
   await loadProjectHistory();
+}
+
+async function startQuickTestBook() {
+  if (quickTestRunning || crewBusy() || phase2Running || fullAutoRunning || updatingExtension) {
+    return status('มีงานกำลังทำอยู่ กรุณารอให้งานจบก่อนทดสอบเล่ม');
+  }
+
+  const draft = makeQuickTestBook(readForm());
+  const needsImageKey = draft.imageSource === 'api' &&
+    (draft.coverMode === 'auto' || draft.figureMode === 'auto' || draft.pagePattern !== 'none');
+  if ((bookUsesApi(draft) || needsImageKey) && !apiKeyValue.trim()) {
+    return status('ใส่ OpenAI API key ในขั้นเลือกโหมดก่อนกดทดสอบเล่ม');
+  }
+  if ((draft.authorPhotoOnCover || draft.authorRefTargets.length) && !setupAuthorPhoto) {
+    return status('แนบรูปผู้เขียนในขั้นตั้งค่าเล่มก่อนกดทดสอบ');
+  }
+  quickTestRunning = true;
+  $('quickTestBook').disabled = true;
+  status('กำลังตั้งค่าเล่มทดสอบ');
+  try {
+    deptNotes.clear();
+    completedDepts.clear();
+    enableAutoPilot();
+    setMode('เล่มทดสอบ');
+    await beginBook(draft, { withSetupMedia: true });
+  } catch (e) {
+    unattended = false;
+    fail(e);
+  } finally {
+    quickTestRunning = false;
+    $('quickTestBook').disabled = false;
+  }
 }
 
 async function loadUnfinished() {
@@ -3924,7 +3975,7 @@ async function renderShelf(rows) {
       deleteSavedProject(el.dataset.drop);
     };
   });
-  if (shelfSelected && rows.some((r) => r.id === shelfSelected)) openProjectDetail(shelfSelected, rows);
+  if (shelfSelected && rows.some((r) => r.id === shelfSelected)) await openProjectDetail(shelfSelected, rows);
   else $('projectDetail').classList.add('hidden');
 }
 
@@ -3970,7 +4021,7 @@ async function openProjectDetail(id, rows) {
         <button class="danger" data-detail-drop>ลบ</button>
       </div>
     </div>`;
-  box.querySelector('[data-detail-open]').onclick = () => openSavedProject(id);
+  box.querySelector('[data-detail-open]').onclick = () => openSavedProject(id, { fromShelf: true });
   box.querySelector('[data-detail-read]').onclick = () => openReader(id);
   box.querySelector('[data-detail-rename]').onclick = () => renameSavedProject(id);
   box.querySelector('[data-detail-drop]').onclick = () => deleteSavedProject(id);
@@ -4053,7 +4104,7 @@ async function deleteSavedProject(id) {
   );
 }
 
-async function openSavedProject(id) {
+async function openSavedProject(id, { fromShelf = false } = {}) {
   const sharedMeta = await W.getSharedMeta(id).catch(() => null);
   let saved = await db.loadBook(id);
 
@@ -4082,7 +4133,7 @@ async function openSavedProject(id) {
     }
     await openImagePhaseGate();
   } else if (sections.length) {
-    await openEditor();
+    await openEditor({ fromShelf });
   } else {
     showResume(book);
     $('resume').scrollIntoView({ behavior: 'smooth' });
@@ -4102,7 +4153,12 @@ const fail = (e) => {
 };
 
 // ---------- ประตูที่ 2: แก้ก่อนส่งออก ----------
-async function openEditor() {
+async function openEditor({ fromShelf = false } = {}) {
+  if (fromShelf) {
+    stopAutoPilot();
+    unattended = false;
+  }
+  $('editorBackToShelf').classList.toggle('hidden', !fromShelf);
   /**
    * ถามเจตนาของเล่มให้จบก่อน แล้วค่อยบอกหน้าจอว่าประตูนี้รอใครอยู่
    *
@@ -4137,7 +4193,7 @@ async function openEditor() {
   $('secReview').classList.add('hidden');
   renderReviewPanel();
   renderSecList();
-  if (sections.length && !sections.some((s) => s.id === selected)) selectSection(sections[0].id);
+  if (sections.length) selectSection(sections.some((s) => s.id === selected) ? selected : sections[0].id);
   $('editPages').textContent = `${book.lastCompile?.pages ?? '?'} / ${book.targetPages} หน้า`;
   const flagged = bookIssues(book?.review);
   addEvent(
@@ -4148,6 +4204,13 @@ async function openEditor() {
       : 'แก้ตอนไหนก็ได้ แล้วกดนับหน้าใหม่ เมื่อพอใจจึงไปต่อ',
   );
   if (autoPilot()) {
+    if (book.quickTest && [book.coverMode, book.figureMode].includes('upload')) {
+      stopAutoPilot();
+      unattended = false;
+      status('รออัปโหลดปกหรือภาพตามที่เลือกไว้ แล้วกดถัดไป');
+      runState('input', 'อัปโหลดปกหรือภาพตามที่เลือกไว้ แล้วกดถัดไป', 'editor', 'เปิดช่องอัปโหลด');
+      return;
+    }
     if (isItemBook(book) && book.itemQuality?.passed === false && book.automation?.mode !== 'full') {
       fullAutoRunning = false;
       unattended = false;
@@ -4180,40 +4243,77 @@ const cmpId = (a, b) => {
 };
 
 function renderSecList() {
-  // ตอนที่บรรณาธิการทำเครื่องหมายไว้ ต้องเห็นได้จากรายการ ไม่ใช่ต้องเปิดทีละตอนหา
-  const flagged = isItemBook(book)
-    ? new Map(sections.map(s => [s.id, itemReviewView(book).chapters[0].issues.filter(x => x.section === s.id)]))
-    : issuesBySection(book?.review);
-  $('secList').innerHTML = sections
-    .map((s) => {
-      const off = s.quota ? Math.round(((s.chars - s.quota) / s.quota) * 100) : 0;
-      const bad = Math.abs(off) > 25 ? ' off' : '';
-      const flags = (flagged.get(s.id) || []).length;
-      /**
-       * สถานะของตอนต้องอ่านออกก่อนอ่านตัวหนังสือ
-       * รายการยาวหลายสิบตอน การไล่อ่านคำว่า blocked/draft ทีละบรรทัดคือการค้นหา ไม่ใช่การเห็น
-       */
-      const mark = !(s.md || '').trim()
-        ? s.status === 'blocked'
-          ? 'error'
-          : 'clock'
-        : Math.abs(off) > 25
-          ? 'alert'
-          : flags
-            ? 'doc-check'
-            : 'check-circle';
-      return `<button class="secItem${bad}${flags ? ' flag' : ''}${s.id === selected ? ' sel' : ''}" data-id="${s.id}"><svg class="i" aria-hidden="true"><use href="#i-${mark}"/></svg><span class="t">${esc(s.id)} ${esc(s.title)}<span class="n">${s.chars.toLocaleString()} หน่วย · ${off >= 0 ? '+' : ''}${off}% · ${s.status}${flags ? ` · บรรณาธิการทำเครื่องหมาย ${flags}` : ''} · ประวัติ ${(s.history || []).length}</span></span></button>`;
-    })
-    .join('');
-  $('secList')
-    .querySelectorAll('.secItem')
-    .forEach((b) => (b.onclick = () => selectSection(b.dataset.id)));
+  const items = isItemBook(book);
+  const flagged = items ? itemReviewView(book).chapters[0].issues : [];
+  const direct = items ? new Map() : issuesBySection(book.review);
+  const chapterWide = new Map(bookIssues(book.review).chapters.map((c) => [c.n, c.issues.filter((issue) => !issue.section)]));
+  $('secList').innerHTML = sections.map((s) => {
+    const id = s.id;
+    const review = book.review?.[chapterOf(id)];
+    const sectionIssues = items
+      ? flagged.filter((issue) => issue.section === id)
+      : [...(direct.get(id) || []), ...(chapterWide.get(chapterOf(id)) || [])];
+    const off = s.quota ? Math.round(((s.chars - s.quota) / s.quota) * 100) : 0;
+    let level = '';
+    let label = 'รอตรวจ';
+    if (!s.md?.trim() || s.status === 'blocked') {
+      level = 'fail';
+      label = !s.md?.trim() ? 'ยังไม่มีเนื้อหา' : 'มีขั้นตอนที่ยังค้าง';
+    } else if (review?.needsRecheck || book.itemQuality?.pending) {
+      level = 'warn';
+      label = 'บันทึกแล้ว · รอตรวจซ้ำ';
+    } else if (sectionIssues.some((issue) => isBlockingEditorialIssue(issue.kind))) {
+      level = 'fail';
+      label = 'ควรแก้ก่อนส่งออก';
+    } else if (sectionIssues.length) {
+      level = 'warn';
+      label = 'มีข้อเสนอแนะ';
+    } else if (items ? book.itemQuality?.passed : chapterReviewComplete(review)) {
+      level = 'ok';
+      label = 'ตรวจแล้ว';
+    }
+    const mark = { fail: 'error', warn: 'alert', ok: 'check-circle' }[level] || 'clock';
+    const length = Math.abs(off) > 25 ? ` · ความยาว ${off >= 0 ? '+' : ''}${off}% จากเป้า` : '';
+    return `<button class="secItem${id === selected ? ' sel' : ''}" data-id="${esc(id)}"><svg class="i ${level}" aria-hidden="true"><use href="#i-${mark}"/></svg><span class="t">${esc(id)} ${esc(s.title)}<span class="n">${(s.chars || 0).toLocaleString()} หน่วย${length}</span><span class="reviewStatus ${level}">${label}</span></span></button>`;
+  }).join('');
+  $('secList').querySelectorAll('.secItem').forEach((button) => {
+    button.onclick = () => {
+      if (canLeaveSection(button.dataset.id)) selectSection(button.dataset.id);
+    };
+  });
   refreshEmptySectionButton();
 }
 
+function canLeaveSection(next) {
+  const current = sections.find((s) => s.id === selected);
+  return selected === next || !current || $('secBody').value === (current.md || '') ||
+    ask('ข้อความที่ยังไม่ได้บันทึกจะหายเมื่อไปตอนอื่น ต้องการไปต่อหรือไม่?');
+}
+
+async function backToShelfFromEditor() {
+  if (machineBusy || hasPendingTurn()) {
+    status('รอให้การแก้ไขที่กำลังทำอยู่เสร็จก่อนกลับไปชั้นหนังสือ');
+    return;
+  }
+  if (!canLeaveSection(null)) return;
+  const bookId = book?.id;
+  $('editorBackToShelf').classList.add('hidden');
+  $('editor').classList.add('hidden');
+  $('start').classList.remove('hidden');
+  setMacroStage('start');
+  wizardGo('mode');
+  status('พร้อม');
+  runState('ready', 'เลือกเล่มจากชั้นหนังสือ');
+  await loadProjectHistory();
+  const card = Array.from($('projectList').querySelectorAll('[data-book]')).find((node) => node.dataset.book === bookId);
+  card?.focus({ preventScroll: true });
+  (card || $('projectList')).scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
 function selectSection(id) {
-  selected = id;
   const s = sections.find((x) => x.id === id);
+  if (!s) return;
+  selected = id;
   $('secTitle').textContent = `${s.id} ${s.title}`;
   $('secBody').value = s.md || '';
   $('secStat').textContent = `โควตา ${s.quota?.toLocaleString() ?? '-'} · ตอนนี้ ${s.chars.toLocaleString()} หน่วย`;
@@ -4229,37 +4329,79 @@ function selectSection(id) {
  */
 function renderSecReview(id) {
   const box = $('secReview');
+  const review = book.review?.[chapterOf(id)];
+  $('secRecheck').classList.toggle('hidden', isItemBook(book) || !(book.runConsistency || review));
   const { mine, chapterWide } = isItemBook(book)
-    ? { mine: itemReviewView(book).chapters[0].issues.filter(x => x.section === id), chapterWide: [] }
-    : issuesForSection(book?.review, id);
-  if (!mine.length && !chapterWide.length) return box.classList.add('hidden');
+    ? { mine: itemReviewView(book).chapters[0].issues.filter((issue) => issue.section === id), chapterWide: [] }
+    : issuesForSection(book.review, id);
+  renderSectionHighlights([...mine, ...chapterWide]);
+  if (!mine.length && !chapterWide.length && !review?.needsRecheck) return box.classList.add('hidden');
   box.classList.remove('hidden');
   box.innerHTML =
-    `<b>บรรณาธิการทำเครื่องหมายไว้ ${mine.length + chapterWide.length} ประเด็น</b>` +
-    mine.map((i) => issueHtml(i, false)).join('') +
-    chapterWide.map((i) => issueHtml(i, false, `ทั้งบทที่ ${i.chapter}`)).join('');
+    `<b>${review?.needsRecheck ? 'บันทึกเนื้อหาแล้ว · ตรวจบทนี้อีกครั้งเพื่ออัปเดตผล' : `ผลตรวจตอนนี้ ${mine.length + chapterWide.length} ประเด็น`}</b>` +
+    mine.map((issue) => issueHtml(issue, id)).join('') +
+    chapterWide.map((issue) => issueHtml(issue, id, `ทั้งบทที่ ${issue.chapter}`)).join('');
+  bindReviewEdits(box);
 }
 
-/** ประเด็นหนึ่งข้อ — ถ้าผูกกับตอนได้ ทำเป็นปุ่มกดกระโดดไปตอนนั้น */
-function issueHtml(i, clickable, at = '') {
-  const tag = clickable && i.section ? 'button' : 'div';
-  const attr = clickable && i.section ? ` type="button" data-review-go="${esc(i.section)}"` : '';
-  const where = at || (clickable && i.section ? `ตอน ${esc(i.section)}` : '');
+function syncSectionHighlights() {
+  const editor = $('secBody');
+  const layer = $('secHighlights');
+  layer.style.width = `${editor.clientWidth}px`;
+  layer.style.height = `${editor.clientHeight}px`;
+  layer.scrollTop = editor.scrollTop;
+  layer.scrollLeft = editor.scrollLeft;
+}
+
+function renderSectionHighlights(issues) {
+  const text = $('secBody').value;
+  const layer = $('secHighlights');
+  const ranges = issues.flatMap((issue) => {
+    const range = reviewQuoteRange(text, issue.quote);
+    const blocking = !book.review?.[issue.chapter]?.needsRecheck && isBlockingEditorialIssue(issue.kind);
+    return range ? [{ ...range, blocking }] : [];
+  });
+  const edges = [...new Set([0, text.length, ...ranges.flatMap(({ start, end }) => [start, end])])].sort((a, b) => a - b);
+  layer.innerHTML = ranges.length ? edges.slice(1).map((end, i) => {
+    const start = edges[i];
+    const active = ranges.filter((range) => range.start <= start && range.end >= end);
+    const segment = esc(text.slice(start, end));
+    return active.length ? `<mark class="${active.some((range) => range.blocking) ? 'fail' : 'warn'}">${segment}</mark>` : segment;
+  }).join('') + '\u200b' : '';
+  syncSectionHighlights();
+}
+
+function issueHtml(issue, target, where = '') {
+  const stale = book.review?.[issue.chapter]?.needsRecheck;
+  const blocking = !stale && isBlockingEditorialIssue(issue.kind);
+  const label = stale ? 'ผลตรวจก่อนแก้' : blocking ? 'ควรแก้ก่อนส่งออก' : 'ข้อเสนอแนะ';
   return (
-    `<${tag} class="reviewIssue${i.counted ? '' : ' hint'}"${attr}>` +
-    `<span class="k">${esc(i.label)}</span>` +
-    `<span class="b">${esc(i.text)}` +
-    (i.fix ? `<span class="fix">แนวทางแก้: ${esc(i.fix)}</span>` : '') +
+    `<div class="reviewIssue"><span class="reviewStatus ${blocking ? 'fail' : 'warn'}">${label}</span>` +
+    `<span class="b"><b>${esc(issue.label)}</b> · ${esc(issue.text)}` +
+    (issue.fix ? `<span class="fix">แนวทางแก้: ${esc(issue.fix)}</span>` : '') +
     (where ? `<span class="at">${esc(where)}</span>` : '') +
-    `</span></${tag}>`
+    `</span>` +
+    (target ? `<button type="button" data-review-go="${esc(target)}" data-review-quote="${esc(issue.quote || '')}">${issue.section ? 'แก้จุดนี้' : 'เปิดข้อความ'}</button>` : '') +
+    `</div>`
   );
 }
 
-/**
- * ผลตรวจทั้งเล่ม — เดิมถูกเก็บลง book.review แล้วไม่มีหน้าจอไหนอ่านกลับมาเลย
- * ผู้ใช้จ่ายค่าตรวจไปหนึ่งเทิร์นต่อบท เห็นแค่ "พบ 13 ประเด็นที่ควรดู" วิ่งผ่านในบันทึกงาน
- * แล้วไม่มีทางรู้ว่าคืออะไร ประตูตรวจงานจึงต้องเปิดผลตรวจนั้นให้ดูได้
- */
+function bindReviewEdits(root) {
+  root.querySelectorAll('[data-review-go]').forEach((button) => {
+    button.onclick = () => {
+      const id = button.dataset.reviewGo;
+      if (!canLeaveSection(id)) return;
+      if (selected !== id) selectSection(id);
+      if (selected !== id) return;
+      const editor = $('secBody');
+      editor.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      editor.focus({ preventScroll: true });
+      const range = reviewQuoteRange(editor.value, button.dataset.reviewQuote);
+      if (range) editor.setSelectionRange(range.start, range.end);
+    };
+  });
+}
+
 function renderReviewPanel() {
   const panel = $('reviewPanel');
   const { chapters, total, totalCounted } = isItemBook(book) ? itemReviewView(book) : bookIssues(book?.review);
@@ -4268,45 +4410,30 @@ function renderReviewPanel() {
   $('reviewSummary').textContent =
     `${totalCounted} ประเด็นที่ควรดู จาก ${chapters.length} บท` +
     (total > totalCounted ? ` · ข้อเสนอเรื่องลำดับอีก ${total - totalCounted} ข้อ` : '') +
-    ' — กดเพื่อดูรายละเอียด แล้วคลิกแต่ละข้อเพื่อไปยังตอนนั้น';
-  $('reviewList').innerHTML = chapters
-    .map(
-      (c) =>
-        `<div class="reviewChapter"><b>บทที่ ${esc(c.n)} · ${c.counted} ประเด็น</b>` +
-        (c.summary ? `<div class="sum">${esc(c.summary)}</div>` : '') +
-        c.issues.map((i) => issueHtml(i, true)).join('') +
-        `</div>`,
-    )
-    .join('');
-  $('reviewList')
-    .querySelectorAll('[data-review-go]')
-    .forEach((b) => {
-      b.onclick = () => {
-        const id = b.dataset.reviewGo;
-        if (!sections.some((x) => x.id === id)) return;
-        selectSection(id);
-        $('secBody').scrollIntoView({ behavior: 'smooth', block: 'center' });
-      };
-    });
+    ' · เปิดรายละเอียดแล้วกด “แก้จุดนี้” เพื่อไปยังข้อความ';
+  $('reviewList').innerHTML = chapters.map((chapter) => {
+    const first = sections.find((s) => chapterOf(s.id) === chapter.n);
+    return `<div class="reviewChapter"><b>บทที่ ${esc(chapter.n)} · ${chapter.counted} ประเด็น</b>` +
+      (chapter.summary ? `<div class="sum">${esc(chapter.summary)}</div>` : '') +
+      chapter.issues.map((issue) => {
+        const section = sections.find((s) => s.id === issue.section);
+        return issueHtml(issue, section?.id || (!issue.section ? first?.id : ''), section ? `ตอน ${section.id}` : '');
+      }).join('') +
+      '</div>';
+  }).join('');
+  bindReviewEdits($('reviewList'));
 }
 
-/**
- * ปิดท้ายทุกการแก้ตอนด้วยมือ — เขียนตอน ขยับ revision ของเล่ม แล้วส่งขึ้น Shared Workspace
- *
- * เดิมปุ่มบันทึกเรียก db.saveSection อย่างเดียว ไม่แตะ book.updatedAt และไม่ sync
- * ทั้งที่เส้นทางที่ AI เขียนตอนให้ (writeSectionWithAi) ทำครบทั้งสามอย่างมาตลอด
- * หน้าจอเดียวกันจึงบันทึกไม่เท่ากัน ขึ้นกับว่าใครเป็นคนพิมพ์
- *
- * ผลไม่ใช่แค่ "อีกโปรไฟล์เห็นของเก่า" แต่ถึงขั้นงานหาย —
- * openSavedProject เทียบ updatedAt ของ snapshot กับของในเครื่อง ถ้าฝั่งแชร์ใหม่กว่าก็ import ทับทั้งชุด
- * เล่มที่แก้ด้วยมือจึงมี revision ค้างอยู่ที่เวลาก่อนแก้ตลอดไป และถูกทับด้วย snapshot ที่ไม่มีงานที่แก้
- */
 async function persistSectionEdit(s) {
   syncItemEdit(book, s);
+  const staleReview = markChapterReviewStale(book, s.id);
   await db.saveSection(book.id, s);
   await db.saveBook(book); // ขยับ updatedAt ของเล่ม ไม่งั้น snapshot ฝั่งแชร์จะดู "ใหม่กว่า" เสมอ
   await syncSharedProject(book.id);
-  if (isItemBook(book)) { renderReviewPanel(); renderSecReview(s.id); }
+  if (staleReview || isItemBook(book)) {
+    renderReviewPanel();
+    renderSecReview(s.id);
+  }
 }
 
 async function saveSection() {
@@ -4325,6 +4452,59 @@ async function saveSection() {
   renderSecList();
   $('secStat').textContent = `บันทึกแล้ว · ${s.chars.toLocaleString()} หน่วย`;
   $('secHistory').textContent = `ประวัติตอน (${s.history.length})`;
+}
+
+async function recheckSelectedChapter() {
+  const owner = book;
+  const n = chapterOf(selected);
+  const chapter = owner?.outline?.chapters?.find((c) => String(c.n) === n);
+  if (!chapter || isItemBook(owner) || machineBusy || hasPendingTurn()) return;
+  const editor = $('secBody');
+  const current = sections.find((s) => s.id === selected);
+  if (current && editor.value !== (current.md || '')) return status('บันทึกตอนนี้ก่อนตรวจซ้ำ');
+
+  const buttons = ['secRecheck', 'secSave', 'secRegen', 'proceed', 'docxIn'].map((id) => $(id));
+  const disabled = buttons.map((button) => button.disabled);
+  buttons.forEach((button) => { button.disabled = true; });
+  editor.readOnly = true;
+  machineBusy = true;
+  status(`กำลังตรวจบทที่ ${n} อีกครั้ง`);
+  try {
+    const records = (await db.loadSections(owner.id)).filter((s) => chapterOf(s.id) === n);
+    if (records.length !== chapter.sections.length || records.some((s) => !s.md?.trim() || s.status === 'blocked')) {
+      throw new Error('บันทึกเนื้อหาที่ขาดในบทนี้ให้ครบก่อนตรวจซ้ำ');
+    }
+    if (book?.id !== owner.id) return;
+    makeMachine();
+    const reviewer = machine;
+    const result = await reviewer.reviewChapterFully(chapter, records);
+    if (!chapterReviewComplete(result)) throw new Error(result?.reason || 'ตรวจได้ไม่ครบ กดตรวจบทนี้อีกครั้ง');
+    if (book?.id !== owner.id) return;
+    const latest = (await db.loadSections(owner.id)).filter((s) => chapterOf(s.id) === n);
+    if (book?.id !== owner.id || reviewer.stopRequested) return;
+    if (latest.length !== records.length || !records.every((rec) => latest.some((s) => s.id === rec.id && s.md === rec.md))) {
+      throw new Error('เนื้อหาบทนี้เปลี่ยนระหว่างตรวจ กรุณาตรวจซ้ำอีกครั้ง');
+    }
+    owner.review = { ...owner.review, [n]: result };
+    await reviewer.save();
+    await syncSharedProject(owner.id);
+    status(`ตรวจบทที่ ${n} ฉบับล่าสุดแล้ว`);
+    runState('input', `ตรวจบทที่ ${n} ฉบับล่าสุดแล้ว`, 'editor', 'ดูผลตรวจ');
+  } catch (error) {
+    if (book?.id === owner.id) {
+      status(error.message);
+      runState('input', error.message, 'editor', 'กลับไปตรวจต้นฉบับ');
+    }
+  } finally {
+    machineBusy = false;
+    editor.readOnly = false;
+    buttons.forEach((button, index) => { button.disabled = disabled[index]; });
+    if (book?.id === owner.id) {
+      renderSecList();
+      renderReviewPanel();
+      if (selected) renderSecReview(selected);
+    }
+  }
 }
 
 /**
@@ -4368,6 +4548,8 @@ async function regenerateSection() {
     $('secStat').textContent = `เขียนใหม่แล้ว · ${now.chars.toLocaleString()} หน่วย · กดนับหน้าใหม่ก่อนส่งออก`;
     $('secHistory').textContent = `ประวัติตอน (${(now.history || []).length})`;
     status(`เขียนตอน ${selected} ใหม่เรียบร้อย`);
+    renderReviewPanel();
+    renderSecReview(selected);
   } finally {
     btn.disabled = false;
     renderSecList();
@@ -4723,6 +4905,7 @@ async function writeSectionWithAi(id, report = () => {}) {
     rec.status = 'generated';
     rec.reason = '';
     await db.saveSection(book.id, rec);
+    markChapterReviewStale(book, id);
 
     // ความจำของเล่มต้องรู้จักเนื้อหาใหม่ด้วย ไม่งั้นตอนถัด ๆ ไปจะอ้างของที่ถูกเขียนทับไปแล้ว
     book.bible ||= B.emptyBible();
@@ -4788,8 +4971,8 @@ async function restoreVersion(old) {
   if (isItemBook(book) && Object.hasOwn(old, 'attribution')) s.attribution = old.attribution || '';
   s.chars = countUnits(s.md, book.language);
   s.status = 'restored';
-  await persistSectionEdit(s);
   $('secBody').value = s.md;
+  await persistSectionEdit(s);
   $('secStat').textContent = `กู้คืนแล้ว · ${s.chars.toLocaleString()} หน่วย · กดนับหน้าใหม่ก่อนส่งออก`;
   $('secHistory').textContent = `ประวัติตอน (${s.history.length})`;
   renderSecList();
@@ -5987,6 +6170,8 @@ async function regenerateImageAsset(name) {
     agentRegeneratedMediaIds: Object.fromEntries(Object.entries(book.imagePhase?.agentRegeneratedMediaIds || {}).filter(([n]) => n !== name)),
     status: 'ready',
     remaining: [name],
+    autoBookExportedAt: null,
+    ...(isCover ? { autoCoverExportedAt: null } : { autoInteriorExportedAt: null }),
     failedName: null,
     failedWhat: null,
     failedReason: null,
@@ -6024,7 +6209,8 @@ async function autoExportFinished() {
   }
   try {
     status('อัตโนมัติ: กำลังส่งออกไฟล์');
-    await X.exportBookPdf(book, sections);
+    const result = await X.exportBookPdf(book, sections);
+    if (book.quickTest) book.quickTestPdfPages = result.pages;
     book.autoBookExportedAt = Date.now();
     await db.saveBook(book);
     addEvent('system', 'อัตโนมัติ: ส่งออกไฟล์แล้ว', `${book.outline?.title || book.topic}.pdf`);
@@ -6127,6 +6313,7 @@ async function finish() {
       try {
         const r = await X.exportBookPdf(book, sections);
         book.imagePhase.autoBookExportedAt = Date.now();
+        if (book.quickTest) book.quickTestPdfPages = r.pages;
         addEvent(
           'system',
           'สร้าง PDF Ebook อัตโนมัติ',
@@ -6204,22 +6391,34 @@ async function finish() {
   setPhase('done', 'พร้อมส่งออก');
   $('done').classList.remove('hidden');
   chime('done');
-  $('doneText').textContent = `“${book.outline?.title || book.topic}” · ${pages} หน้า · ติดขัด ${pf.blocking} ข้อ, เตือน ${pf.warnings} ข้อ`;
+  if (book.quickTest && !book.autoBookExportedAt && !book.imagePhase?.autoBookExportedAt) await autoExportFinished();
+  const imageResult = book.imagePhase?.total ? ` · ภาพ ${book.imagePhase.completed}/${book.imagePhase.total} รูป` : '';
+  const testResult = book.quickTestPdfPages
+    ? `PDF ${book.quickTestPdfPages} หน้า${imageResult}`
+    : 'เล่มทดสอบ · รอส่งออก PDF';
+  $('doneText').textContent = book.quickTest
+    ? `“${book.outline.title}” · ${testResult}`
+    : `“${book.outline?.title || book.topic}” · ${pages} หน้า · ติดขัด ${pf.blocking} ข้อ, เตือน ${pf.warnings} ข้อ`;
   $('doneCoverRedo').classList.toggle('hidden', ['none', 'upload'].includes(book.coverMode || 'prompt'));
-  status(wasFullAuto ? 'กำลังตรวจและส่งออกไฟล์สุดท้าย' : 'ต้นฉบับพร้อมส่งออก');
+  status(wasFullAuto || book.quickTest ? 'กำลังตรวจและส่งออกไฟล์สุดท้าย' : 'ต้นฉบับพร้อมส่งออก');
   $('create').disabled = false;
   await syncSharedProject(book.id);
   await loadProjectHistory();
 
-  // โหมดอัตโนมัติต้องได้ไฟล์ตอนจบเสมอ ไม่ใช่จบแล้วค้างรอให้กดส่งออกเอง
-  // เล่มที่ผ่าน Phase 2 ครบถูกส่งออกไปแล้วข้างบน ตรงนี้จึงเก็บเฉพาะเล่มที่ไม่ได้ผ่านทางนั้น
-  if (wasFullAuto && !book.autoBookExportedAt && !book.imagePhase?.autoBookExportedAt) await autoExportFinished();
-  if (wasFullAuto) {
+  if (wasFullAuto && !book.quickTest && !book.autoBookExportedAt && !book.imagePhase?.autoBookExportedAt) await autoExportFinished();
+  if (wasFullAuto || book.quickTest) {
     const exported=book.autoBookExportedAt || book.imagePhase?.autoBookExportedAt;
     if (exported) {
+      if (book.quickTest) {
+        try {
+          if (await publishFlowRoutes(book)) addEvent('system', 'บันทึกวิธีใช้งาน Google Flow', 'เล่มจริงจะลองใช้วิธีที่ยืนยันได้จากเล่มทดสอบนี้ก่อน');
+        } catch (e) {
+          addEvent('system', 'บันทึกวิธีใช้งาน Google Flow ไม่สำเร็จ', e?.message || String(e));
+        }
+      }
       status('เสร็จสมบูรณ์ — ส่งออก PDF แล้ว');
-      runState('done', `${pages} หน้า · ส่งออก PDF แล้ว`);
-      addEvent('system', 'อัตโนมัติ: จบงานทั้งเล่ม', `${pages} หน้า · บันทึก PDF แล้ว · ติดขัด ${pf.blocking} ข้อ`);
+      runState('done', book.quickTest ? testResult : `${pages} หน้า · ส่งออก PDF แล้ว`);
+      addEvent('system', 'อัตโนมัติ: จบงานทั้งเล่ม', book.quickTest ? testResult : `${pages} หน้า · บันทึก PDF แล้ว · ติดขัด ${pf.blocking} ข้อ`);
     }
     else {
       runState('stopped', 'ต้นฉบับเสร็จ แต่ยังส่งออก PDF ไม่สำเร็จ', 'resume', 'ลองส่งออกอีกครั้ง');
@@ -6525,6 +6724,7 @@ $('unstickChat').onclick = async (ev) => {
   }
 };
 $('newBook').onclick = startNewBook;
+$('quickTestBook').onclick = startQuickTestBook;
 
 /**
  * แจ้งเวอร์ชันใหม่จาก GitHub (core/update-check.js) แล้วอัปเดตได้ด้วยปุ่มเดียว (core/self-update.js)
@@ -6533,6 +6733,7 @@ $('newBook').onclick = startNewBook;
  * กดปุ่มตรวจเอง = บอกผลเสมอ แม้ใช้ตัวล่าสุดอยู่แล้ว · ปิดแถบแล้ว เวอร์ชันนั้นไม่ขึ้นซ้ำตอนตรวจอัตโนมัติ
  */
 const UPDATE_CHECK_EVERY_MS = 30 * 60 * 1000;
+let updatingExtension = false;
 const localGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const localSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* ไม่มีที่เก็บก็แค่ตรวจบ่อยขึ้น */ } };
 
@@ -6541,6 +6742,7 @@ function showUpdateBanner(text, { newer = false, steps = false } = {}) {
   $('updateDownload').href = UPDATE_DOWNLOAD_ZIP;
   $('updateChanges').href = UPDATE_CHANGES_URL;
   $('updateNow').classList.toggle('hidden', !newer);
+  $('updateFolder').classList.add('hidden');
   $('updateDownload').classList.toggle('hidden', !newer);
   $('updateChanges').classList.toggle('hidden', !newer);
   $('updateSteps').classList.toggle('hidden', !steps);
@@ -6552,7 +6754,8 @@ function showUpdateBanner(text, { newer = false, steps = false } = {}) {
 
 /** ปุ่มอัปเดตกดไม่ได้ระหว่างทำเล่ม — อัปเดตรีโหลดส่วนขยาย งานที่เดินอยู่จะหยุดกลางทาง */
 function syncUpdateButton() {
-  $('updateNow').disabled = machineBusy;
+  $('updateNow').disabled = machineBusy || phase2Running || quickTestRunning || updatingExtension;
+  $('updateFolder').disabled = $('updateNow').disabled;
   $('updateNow').title = machineBusy ? 'กำลังทำเล่มอยู่ — อัปเดตได้เมื่องานเสร็จหรือกดหยุดก่อน' : '';
 }
 
@@ -6572,6 +6775,7 @@ async function showUpdateChanges() {
 }
 
 async function runUpdateCheck({ manual = false } = {}) {
+  if (updatingExtension) return;
   const current = chrome.runtime.getManifest?.().version || '0';
   if (!manual && Date.now() - Number(localGet('updateCheckedAt') || 0) < UPDATE_CHECK_EVERY_MS) return;
   if (manual) {
@@ -6598,31 +6802,48 @@ async function runUpdateCheck({ manual = false } = {}) {
 }
 
 $('checkUpdate').onclick = () => runUpdateCheck({ manual: true });
-$('updateNow').onclick = async () => {
-  const button = $('updateNow');
-  if (machineBusy) {
+async function updateExtension({ chooseFolder = false } = {}) {
+  if (updatingExtension) return;
+  if (machineBusy || phase2Running || quickTestRunning) {
     $('updateText').textContent = 'กำลังทำเล่มอยู่ — อัปเดตได้เมื่องานเสร็จ หรือกด "หยุด" ก่อนแล้วค่อยกดอัปเดต';
     return;
   }
-  button.disabled = true;
+  updatingExtension = true;
+  syncUpdateButton();
   const say = (t) => { $('updateText').textContent = t; };
+  let reloading = false;
   try {
-    const r = await runSelfUpdate({ say });
-    if (r?.cancelled) say('ยังไม่ได้เลือกโฟลเดอร์ — กด "อัปเดตเลย" อีกครั้ง แล้วเลือกโฟลเดอร์ที่ใช้ตอน Load unpacked');
+    const r = await runSelfUpdate({ say, chooseFolder });
+    if (r.folderProblem) {
+      say(r.folderProblem);
+      $('updateFolder').classList.remove('hidden');
+    } else if (r.cancelled) {
+      say('ปิดหน้าต่างเลือกโฟลเดอร์แล้ว กดปุ่มอัปเดตเพื่อเริ่มใหม่');
+    } else {
+      reloading = true;
+    }
   } catch (e) {
-    say(`อัปเดตอัตโนมัติไม่สำเร็จ: ${e.message} · ใช้วิธีดาวน์โหลด ZIP ด้านล่างแทนได้`);
-    $('updateSteps').classList.remove('hidden');
+    if (e?.code === 'source_checkout') {
+      say(e.message);
+      for (const id of ['updateNow', 'updateFolder', 'updateDownload', 'updateSteps']) $(id).classList.add('hidden');
+    } else {
+      say(`อัปเดตอัตโนมัติไม่สำเร็จ: ${e.message} · ใช้วิธีดาวน์โหลด ZIP ด้านล่างแทนได้`);
+      $('updateSteps').classList.remove('hidden');
+    }
   } finally {
+    updatingExtension = reloading;
     syncUpdateButton();
   }
-};
+}
+$('updateNow').onclick = () => updateExtension();
+$('updateFolder').onclick = () => updateExtension({ chooseFolder: true });
 
 /** แผงข้างกด "อัปเดตเลย" → มาที่นี่: ตรวจเวอร์ชัน โชว์แถบ แล้วชี้ไปที่ปุ่ม (หน้าต่างเลือกโฟลเดอร์ต้องเกิดจากการกดในหน้านี้) */
 async function showUpdateFromPanel() {
   const r = await runUpdateCheck({ manual: true });
   $('updateBanner').scrollIntoView({ behavior: 'smooth', block: 'center' });
   if (r?.newer && !machineBusy) {
-    $('updateText').textContent = `🔔 มีอัปเดตใหม่ ${r.latest} — กดปุ่ม "อัปเดตเลย" ตรงนี้อีกครั้งเพื่อเริ่ม (ครั้งแรกจะให้เลือกโฟลเดอร์ส่วนขยาย)`;
+    $('updateText').textContent = `🔔 มีอัปเดตใหม่ ${r.latest} — กด “อัปเดตเลย” เพื่อใช้โฟลเดอร์ที่บันทึกไว้`;
     $('updateNow').focus();
   }
 }
@@ -6643,7 +6864,22 @@ $('reviewToggle').onclick = () => {
   const open = $('reviewList').classList.toggle('hidden');
   $('reviewToggle').setAttribute('aria-expanded', String(!open));
 };
-$('openHistory').onclick = openEditor;
+$('secRecheck').onclick = recheckSelectedChapter;
+$('secBody').addEventListener('input', () => {
+  const { mine, chapterWide } = issuesForSection(book?.review, selected);
+  renderSectionHighlights([...mine, ...chapterWide]);
+});
+$('secBody').addEventListener('scroll', syncSectionHighlights);
+new ResizeObserver(syncSectionHighlights).observe($('secBody'));
+$('editorBackToShelf').onclick = backToShelfFromEditor;
+$('openHistory').onclick = async () => {
+  if (!book?.id) return;
+  stopAutoPilot();
+  unattended = false;
+  book = await db.loadBook(book.id) || book;
+  $('done').classList.add('hidden');
+  await openEditor();
+};
 $('doneCoverRedo').onclick = async () => {
   if (!book?.id) return;
   book = await db.loadBook(book.id);
@@ -7833,11 +8069,14 @@ $('docxFile').onchange = async (e) => {
     if (!ok) return ($('docxReport').textContent = 'ยกเลิกแล้ว ไม่ได้แก้อะไร');
 
     const applied = await X.importDocx(book, file, { apply: true });
+    for (const change of applied.changes) markChapterReviewStale(book, change.id);
     sections = (await db.loadSections(book.id)).sort((a, b) => cmpId(a.id, b.id));
     // ทับทั้งเล่มจากไฟล์เวิร์ดคือการแก้ครั้งใหญ่ที่สุดที่ทำด้วยมือได้ ต้องขยับ revision และ sync เหมือนกัน
     await db.saveBook(book);
     await syncSharedProject(book.id);
     renderSecList();
+    renderReviewPanel();
+    if (selected) renderSecReview(selected);
     $('docxReport').textContent = `นำเข้าแล้ว ${applied.changes.length} ตอน — กดนับหน้าใหม่เพื่อดูว่ากี่หน้า`;
     addEvent('system', 'นำเข้า .docx', `${applied.changes.length} ตอนถูกแทนที่ด้วยฉบับที่แก้ในเวิร์ด`);
   } catch (err) {
@@ -8078,6 +8317,7 @@ $('titleIdeate').onclick = generateTitleIdeas;
 $('outlineIdeate').onclick = generateOutlineDirections;
 
 async function initializeStudio() {
+  preloadUpdateDirectory().catch(() => {});
   setMacroStage('start');
   await loadCreatorDefaults();
   await restoreAuthorPhoto();
@@ -8098,7 +8338,7 @@ async function initializeStudio() {
   await loadUnfinished();
   await loadProjectHistory();
 }
-initializeStudio();
+initializeStudio().finally(() => { $('quickTestBook').disabled = false; });
 
 function handleUiCommand(m) {
   /**

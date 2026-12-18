@@ -85,7 +85,7 @@ test('Agent ก็โดนด้วย → คืน unusual_activity ให้
 test('ทุกจุดที่สร้างภาพใหม่ด้วยโหมดปกติ ผ่าน flowMake', () => {
   assert.equal((src.match(/this\.flowMake\(/g) || []).length, 3);
   assert.doesNotMatch(src, /flowCall\(\s*'generate',\s*\{\s*name,/, 'ห้ามมีการสร้างภาพตัวละครด้วยโหมดปกติตรง ๆ');
-  assert.match(src, /fromAgent \? flowCall\('generate', genArgs/);
+  assert.match(src, /fromAgent \? this\.callFlow\('generate', genArgs/);
 });
 
 /** "การสร้างนี้อาจละเมิดนโยบายของเรา" — Agent ไม่วาด สั่งซ้ำก็ได้คำตอบเดิม ต้องคืนทันทีให้ไปทางสำรองถัดไป */
@@ -108,8 +108,18 @@ test('Agent ตอบ "อาจละเมิดนโยบาย" → คื
   assert.doesNotMatch(calls[1].args.brief, /NO PEOPLE AT ALL/);
   // ensureFlowCast: ไม่ใช่ "กิจกรรมผิดปกติ" = บันทึกแล้วลองแบบถัดไป (รูปถ่าย → แรงบันดาลใจ → คำบรรยายล้วน)
   const cast = src.slice(src.indexOf('  async ensureFlowCast()'), src.indexOf('  async ensureFlowCast()') + 6000);
-  assert.match(cast, /const tries = photoRef \? \[photoRef, photoRef, null\] : \[null\];/);
+  assert.match(cast, /if \(!requirePhoto\) tries\.push\(null\);/);
   assert.match(cast, /continue; \/\/ รอก่อนลองแบบถัดไป/);
+});
+
+test('เมื่อรูปอ้างอิงเป็นข้อกำหนด Flow จะไม่ส่งคำสั่งซ้ำโดยถอดรูป', async () => {
+  const policy = { ok: false, code: 'policy_blocked', error: 'Flow ไม่รับคำขอ' };
+  const { m, calls } = machine([policy]);
+  const refs = [{ name: 'cast-hero.png' }];
+  const res = await m.flowMake({ ...args, refs, requireRefs: true }, 'ภาพต้นแบบตัวละคร');
+  assert.equal(res, policy);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].args.refs, refs);
 });
 
 /** ผู้ใช้: "สร้างภาพละเมิดหรือเปล่า ไม่ลองทำให้ไม่ละเมิดหละ" */
@@ -151,7 +161,8 @@ test('รอแท็บ Flow ว่างก่อนเตรียมงา�
   const body = src.slice(src.indexOf('  async imagesViaFlow('), src.indexOf('  async imagesViaFlow(') + 2500);
   assert.ok(body.indexOf('await this.waitFlowIdle();') < body.indexOf('let prep = await prepare();'));
   assert.match(body, /if \(!prep\.ok && prep\.code === 'busy'\) \{\s*await this\.waitFlowIdle\(\);\s*prep = await prepare\(\);/);
-  assert.match(src, /reuseNamed: !rejected && !plain,/);
+  assert.match(src, /const canReuse = !rejected && !coverNeedsCleanArtwork && !coverNeedsText/);
+  assert.match(src, /reuseNamed: canReuse && !plain,/);
 
   // flowViaAgent: reuse=false แต่ reuseNamed=true → ลองหยิบภาพชื่อเดิมก่อน
   const { m, calls } = machine([{ ok: true, dataUrl: 'data:done-by-old-run' }], { flowPlainBlockedAt: Date.now() });

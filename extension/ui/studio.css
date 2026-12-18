@@ -74,6 +74,8 @@ textarea:focus{border-color:#8bd7aa}
 #coverActionsHint{margin-top:6px}
 .assetPreviewButton{display:block;width:100%;padding:0;border:1px solid #54765e;border-radius:8px;overflow:hidden;background:#111d16;cursor:zoom-in}
 .assetPreviewButton.hidden{display:none}
+#editorBackToShelf{margin-top:12px}
+#editorBackToShelf.hidden{display:none}
 .assetPreview{display:block;width:100%;height:180px;object-fit:contain;background:#111d16}
 .assetPreview.cover{height:230px}
 .figPreviewButton{display:block;width:100%;margin-top:9px;padding:0;border:1px solid #54765e;border-radius:8px;overflow:hidden;background:#111d16;cursor:zoom-in}
@@ -303,6 +305,27 @@ button.reviewIssue:hover{border-color:#8bd7aa}
 .secReview{margin-top:10px;padding:10px 11px;border:1px solid #6b5a30;border-radius:10px;background:#171205}
 .secReview>b{font-size:12px;color:#f0e3c2}
 .secItem.flag .i{color:#e0b464}
+.reviewLegend{display:flex;flex-wrap:wrap;gap:8px;padding:0 13px 10px}
+.reviewStatus{display:inline-block;width:max-content;max-width:100%;font-size:11.5px;line-height:1.5;padding:2px 7px;border:1px solid currentColor;border-radius:6px;background:#16251b}
+.reviewStatus.ok{color:#a7e7bf}
+.reviewStatus.warn{color:#f4ce8a}
+.reviewStatus.fail{color:#ffbbbd}
+.secItem .reviewStatus{margin-top:4px}
+.secBodyFrame{position:relative;margin-top:8px}
+.secBodyFrame #secBody,.secBodyFrame #secHighlights{
+  box-sizing:border-box;padding:12px 14px;font:14px/1.75 "Sarabun",system-ui,sans-serif;
+  white-space:pre-wrap;overflow-wrap:break-word;tab-size:8;
+}
+.secBodyFrame #secBody{display:block;margin:0}
+.secBodyFrame #secHighlights{position:absolute;top:1px;left:1px;overflow:hidden;pointer-events:none;color:transparent}
+#secHighlights mark{color:inherit;background:#ffd36a42;border-radius:2px}
+#secHighlights mark.fail{background:#ff61644d}
+.secItem .i.warn{color:#f4ce8a}
+.secItem .i.fail{color:#ffbbbd}
+.reviewIssue{flex-wrap:wrap}
+.reviewIssue .reviewStatus{align-self:flex-start}
+.reviewIssue .b{flex:1 1 220px}
+.reviewIssue button{font-size:12px;padding:5px 9px;white-space:nowrap}
 
 /* เลือกว่าจะแนบรูปผู้เขียนไปกับภาพช่องไหนบ้าง */
 .authorRef{margin-top:8px;padding:9px 11px;border:1px solid #47654e;border-radius:8px;background:#16251b;display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center}

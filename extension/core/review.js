@@ -20,7 +20,33 @@ const asText = (v) => {
 };
 
 /** id ตอนเขียนเป็น "8.4" เสมอ — บทคือตัวเลขหน้าจุด */
-const chapterOf = (sectionId) => String(sectionId || '').split('.')[0] || '';
+export const chapterOf = (sectionId) => String(sectionId || '').split('.')[0] || '';
+
+export const isBlockingEditorialIssue = (kind) => kind === 'continuity_issues' || kind === 'unpaid_promises';
+
+export function reviewQuoteRange(text, quote) {
+  if (!quote?.trim()) return null;
+  const parts = quote.trim().split(/\s+/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const pattern = new RegExp(parts.join('\\s+'), 'gu');
+  const match = pattern.exec(text);
+  if (!match) return null;
+  pattern.lastIndex = match.index + 1;
+  if (pattern.exec(text)) return null;
+  return { start: match.index, end: match.index + match[0].length };
+}
+
+export function chapterReviewComplete(review) {
+  const coverage = review?.coverage;
+  return !!coverage && !review.needsRecheck && !coverage.skipped && !coverage.missed?.length &&
+    coverage.sections > 0 && coverage.reviewed >= coverage.sections;
+}
+
+export function markChapterReviewStale(book, sectionId) {
+  const review = book.review?.[chapterOf(sectionId)];
+  if (!review) return false;
+  review.needsRecheck = true;
+  return true;
+}
 
 const list = (v) => (Array.isArray(v) ? v : []);
 
@@ -32,27 +58,27 @@ const COUNTED = ['duplicates', 'term_conflicts', 'continuity_issues', 'unpaid_pr
 
 /**
  * แผ่ผลตรวจของหนึ่งบทเป็นรายการประเด็นเรียงเดี่ยว
- * @returns {{kind:string,label:string,section:string,text:string,fix:string,counted:boolean}[]}
+ * @returns {{kind:string,label:string,section:string,text:string,fix:string,quote:string,counted:boolean}[]}
  */
 export function chapterIssues(review, chapterN) {
   if (!review) return [];
   const out = [];
-  const push = (kind, label, section, text, fix = '') => {
+  const push = (kind, label, section, text, fix = '', quote = '') => {
     if (!text) return;
-    out.push({ kind, label, section: section ? String(section) : '', text, fix, counted: COUNTED.includes(kind), chapter: String(chapterN ?? '') });
+    out.push({ kind, label, section: section ? String(section) : '', text, fix, quote: String(quote || '').trim(), counted: COUNTED.includes(kind), chapter: String(chapterN ?? '') });
   };
 
   for (const d of list(review.duplicates)) {
     const other = d?.with ? `ซ้ำกับ ${d.with}` : 'ซ้ำกับที่อื่น';
-    push('duplicates', 'เนื้อหาซ้ำ', d?.section, `${other} — ${asText(d) || 'ไม่ได้ระบุรายละเอียด'}`);
+    push('duplicates', 'เนื้อหาซ้ำ', d?.section, `${other} — ${asText(d) || 'ไม่ได้ระบุรายละเอียด'}`, asText(d?.fix), d?.quote);
   }
   for (const t of list(review.term_conflicts)) {
     const term = typeof t === 'object' && t?.term ? `“${t.term}” ` : '';
-    push('term_conflicts', 'ศัพท์ใช้ไม่ตรงกัน', '', `${term}${asText(t)}`);
+    push('term_conflicts', 'ศัพท์ใช้ไม่ตรงกัน', t?.section, `${term}${asText(t)}`, asText(t?.fix), t?.quote);
   }
   for (const c of list(review.continuity_issues)) {
     const type = typeof c === 'object' && c?.type ? ` (${c.type})` : '';
-    push('continuity_issues', `ความต่อเนื่อง${type}`, c?.section, asText(c), typeof c === 'object' ? asText(c?.fix) : '');
+    push('continuity_issues', `ความต่อเนื่อง${type}`, c?.section, asText(c), asText(c?.fix), c?.quote);
   }
   /**
    * จุดที่อ่านแล้วสะดุด — ต้องพกข้อความที่ยกมาไปด้วย
@@ -60,10 +86,10 @@ export function chapterIssues(review, chapterN) {
    */
   for (const r of list(review.readability_issues)) {
     const quote = typeof r === 'object' && r?.quote ? `“${String(r.quote).trim()}” — ` : '';
-    push('readability_issues', 'อ่านแล้วสะดุด', r?.section, `${quote}${asText(r)}`, typeof r === 'object' ? asText(r?.fix) : '');
+    push('readability_issues', 'อ่านแล้วสะดุด', r?.section, `${quote}${asText(r)}`, asText(r?.fix), r?.quote);
   }
   for (const p of list(review.unpaid_promises)) {
-    push('unpaid_promises', 'ปมค้าง / คำสัญญาที่ยังไม่จ่ายคืน', typeof p === 'object' ? p?.section : '', asText(p));
+    push('unpaid_promises', 'ปมค้าง / คำสัญญาที่ยังไม่จ่ายคืน', p?.section, asText(p), asText(p?.fix), p?.quote);
   }
 
   // ข้อเสนอให้สลับลำดับไม่ถูกนับเป็นปัญหา เพราะเป็นความเห็นเรื่องการเรียบเรียง ไม่ใช่ข้อผิดพลาด

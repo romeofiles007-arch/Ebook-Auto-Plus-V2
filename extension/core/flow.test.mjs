@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
-import { nearestFlowRatio, flowRatioFor, flowPrompt, FLOW_RATIOS } from './flow.js';
+import { nearestFlowRatio, flowRatioFor, flowPrompt, mergeFlowRouteEvidence, publishFlowRoutes, FLOW_RATIOS } from './flow.js';
 
 /**
  * Ebook Plus — สร้างภาพด้วย Google Flow
@@ -12,6 +13,41 @@ import { nearestFlowRatio, flowRatioFor, flowPrompt, FLOW_RATIOS } from './flow.
 
 test('สัดส่วนที่เลือกได้ตรงกับที่หน้า Flow มีจริง', () => {
   assert.deepEqual(Object.keys(FLOW_RATIOS).sort(), ['16:9', '1:1', '3:4', '4:3', '9:16'].sort());
+});
+
+test('บันทึกเฉพาะวิธีที่รองรับจากเล่มทดสอบซึ่งส่งออก PDF สำเร็จ', async () => {
+  const key = 'ebookPlusFlowRoutes';
+  const entries = {};
+  const storage = {
+    get: async (name) => ({ [name]: entries[name] }),
+    set: async (values) => Object.assign(entries, values),
+  };
+  const sample = { rev: 25, locale: 'th', routes: { reference: 'tile', download: 'label', settings: 'arbitrary selector' } };
+  const book = { quickTest: true, job: { status: 'paused' }, imagePhase: { routeEvidence: sample } };
+  assert.equal(await publishFlowRoutes(book, storage), false);
+  assert.equal(entries[key], undefined);
+  book.job.status = 'done';
+  book.quickTestPdfPages = 7;
+  assert.equal(await publishFlowRoutes(book, storage), false);
+  book.imagePhase.autoBookExportedAt = 123;
+  assert.equal(await publishFlowRoutes(book, storage), true);
+  assert.deepEqual(entries[key].routes, { reference: 'tile', download: 'label' });
+  assert.deepEqual(
+    mergeFlowRouteEvidence(entries[key], { rev: 25, locale: 'en-US', routes: { settings: 'scoped' } }),
+    { rev: 25, locale: 'en-US', routes: { settings: 'scoped' } },
+  );
+});
+
+test('Flow ลองวิธีที่ยืนยันไว้ก่อนและยังเก็บทางสำรองเมื่อหน้าปัจจุบันเปลี่ยน', async () => {
+  const source = await readFile(new URL('../adapter/flow.js', import.meta.url), 'utf8');
+  const start = source.indexOf('  function flowRoute(');
+  const end = source.indexOf('\n  }', start);
+  assert.ok(start >= 0 && end > start);
+  const order = vm.runInNewContext(`(${source.slice(start, end + 4)})`, { preferredRoutes: { reference: 'tile' } });
+  const routes = { picker: () => 'matched picker', tile: () => null };
+  const candidates = order('reference', routes);
+  assert.equal(candidates.map(([key]) => key).join(','), 'tile,picker');
+  assert.equal(candidates.map(([, find]) => find()).find(Boolean), 'matched picker');
 });
 
 test('ปก A5 + ตัดตก 3 มม. ใช้ 3:4 และตัดขอบรวมไม่เกิน 7%', () => {
@@ -94,8 +130,8 @@ test('ช่องภาพในเล่มของโหมด flow ใช�
   assert.match(machine, /this\.book\.imageSource === 'flow' && widthMm \/ aspect\.ratio > 72/);
 });
 
-test('manifest ขอสิทธิ์ Flow ครบ และชื่อเป็น Ebook Plus', () => {
-  assert.equal(manifest.name, 'Ebook Plus');
+test('manifest ขอสิทธิ์ Flow ครบและใช้ชื่อ Ebook Plus ของรุ่นเผยแพร่หรือ Local Studio', () => {
+  assert.match(manifest.name, /^Ebook Plus(?: \(Local Studio\))?$/);
   assert.ok(manifest.host_permissions.includes('https://flow.google.com/*'));
   assert.ok(manifest.host_permissions.includes('https://flow-content.google/*'));
   assert.ok(manifest.permissions.includes('debugger'));
@@ -125,9 +161,33 @@ test('tile ใหม่ต้องไม่ใช่ไฟล์ที่อั
 });
 
 test('ไม่สั่งวาดซ้ำ: รอบลองใหม่ใช้ภาพที่ตั้งชื่อไว้แล้ว และนับว่ารับงานเมื่อมี tile ใหม่โผล่', () => {
-  assert.match(adapter, /if \(done && !args\.onlyExisting && args\.reuse !== false\)/);
-  assert.match(machine, /reuse: !rejected && attempt > 1/);
+  assert.match(adapter, /if \(done && !args\.onlyExisting && args\.reuse !== false && !args\.requireRefs\)/);
+  assert.match(machine, /const canReuse = !rejected && !coverNeedsCleanArtwork && !coverNeedsText/);
+  assert.match(machine, /reuse: canReuse && attempt > 1/);
   assert.match(adapter, /SEL\.tiles\(\)\.some\(\(t\) => !beforeEls\.has\(t\)\)/);
+});
+
+test('Flow หยุดก่อนส่งคำสั่งเมื่อจำเป็นต้องแนบรูปและแนบได้ไม่ครบ', async () => {
+  const start = adapter.indexOf('  async function opGenerate(');
+  const end = adapter.indexOf('    await typePrompt(args.prompt);', start);
+  assert.ok(start >= 0 && end > start);
+  let attached = 0;
+  let prompts = 0;
+  const noop = async () => {};
+  const generate = vm.runInNewContext(`(${adapter.slice(start, end)} await typePrompt(args.prompt); })`, {
+    at: noop, openProject: noop, configure: noop, clearRefs: noop,
+    SEL: { tiles: () => [] },
+    attachRefs: async () => attached,
+    typePrompt: async () => { prompts++; },
+  });
+  const refs = [{ name: 'cast-hero.png' }];
+  await assert.rejects(generate({ refs, requireRefs: true }), { code: 'refs_not_attached' });
+  assert.equal(prompts, 0);
+  await generate({ refs });
+  assert.equal(prompts, 1);
+  attached = 1;
+  await generate({ refs, requireRefs: true });
+  assert.equal(prompts, 2);
 });
 
 test('ไฟล์ 2K ต้องเป็นภาพเดียวกับ tile (สัดส่วน + ลายนิ้วมือภาพ) ไม่งั้นใช้ 1K ของ tile นั้นแทน', () => {
@@ -309,7 +369,7 @@ test('นิยายโหมด Flow: ปกหน้า-หลังแนว
 
 /** ผู้ใช้สั่ง: ตัวเอกในรูปที่แนบต้องได้ภาพต้นแบบใน "00 ตัวละคร" ก่อนสร้างภาพจริง — ห้ามแนบรูปถ่ายดิบไปกับฉาก */
 test('ตัวเอกจากรูปที่แนบ: วาดภาพต้นแบบก่อนเสมอ ลองสามแบบ ไม่ถอยไปใช้รูปถ่ายดิบ', async () => {
-  assert.match(machine, /const tries = photoRef \? \[photoRef, photoRef, null\] : \[null\];/);
+  assert.match(machine, /const tries = photoRef \? \[photoRef, photoRef\] : \[\];\s+if \(!requirePhoto\) tries\.push\(null\);/);
   assert.match(machine, /const inspired = !!from && t > 0;/);
   assert.match(machine, /out\.push\(\{ \.\.\.c, ref: null \}\);/);
   assert.doesNotMatch(machine, /ref: photoRef \? \{ \.\.\.photoRef, upload: true \} : null/);
@@ -373,9 +433,9 @@ test('นิยายสำหรับผู้สูงอายุ: มีใ
 /** ผู้ใช้ทัก: "ปกหน้าทำไม่สำเร็จแล้ว ปล่อยผ่านเลยหรอ" — Flow ปัดตกครบสามรอบด้วยคำขอเดิม แล้วคิวเดินต่อ */
 test('Flow ปัดตกภาพ: รอบสุดท้ายเปลี่ยนคำขอ และย้อนกลับมาลองอีกรอบเมื่อคิวจบ', () => {
   // รอบสุดท้ายไม่แนบภาพต้นแบบตัวละคร (ไม่ส่งคำขอเดิมซ้ำ)
-  assert.match(machine, /const plain = !!flowError && attempt === MAX_FLOW_ATTEMPTS && plainRefs\.length < refs\.length;/);
+  assert.match(machine, /const plain = !coverNeedsCast && !!flowError && attempt === MAX_FLOW_ATTEMPTS && plainRefs\.length < refs\.length;/);
   assert.match(machine, /prompt: sendPrompt,\n\s+ratio: ratio\.label,\n\s+refs: fromAgent \? \[\] : sendRefs,/);
-  assert.match(machine, /reuse: !rejected && attempt > 1 && !plain,/);
+  assert.match(machine, /reuse: canReuse && attempt > 1 && !plain,/);
   // จบคิวแล้วย้อนไปลองภาพที่ตกอีกหนึ่งรอบ (รอบเดียว ไม่วนไม่รู้จบ)
   assert.match(machine, /if \(!retryPass && failed\.length && !this\.stopRequested\) \{/);
   assert.match(machine, /return this\.imagesViaFlow\(failed, genErrors, \{ retryPass: true \}\);/);
@@ -795,6 +855,20 @@ test('ปกโปสเตอร์หนัง: คำสั่งของต
   // นิยาย: ตัวละครหลักเป็นพระเอกของโปสเตอร์
   const novel = P.flowPosterCoverPrompt({ book: { ...book, contentMode: 'fiction', fictionGenre: 'โรแมนซ์' }, outline, style, people: [{ name: 'ฟ้า' }] });
   assert.match(novel, /THE HEROES — attached reference sheets.*attached image 1 = ฟ้า/);
+});
+
+test('ปกหน้าใส่ชื่อเรื่องครั้งเดียวในโหมดวาดตัวหนังสือ และไม่ส่งชื่อในโหมดภาพล้วน', async () => {
+  const { flowPosterCoverPrompt } = await import('./prompts.js');
+  const title = 'ปลูกกะเพราในกระถาง';
+  const book = { language: 'th', topic: title, author: 'ผู้เขียนทดสอบ' };
+  const outline = { title, thesis: 'เริ่มปลูกพืชกินใบที่บ้าน', subtitle: 'คู่มือมือใหม่' };
+  const baked = flowPosterCoverPrompt({ book, outline, textBaked: true });
+  const artwork = flowPosterCoverPrompt({ book, outline, textBaked: false });
+  assert.equal(baked.split(title).length - 1, 1);
+  assert.match(baked, /Each text item appears exactly once/);
+  assert.equal(artwork.includes(title), false);
+  assert.equal(artwork.includes(book.author), false);
+  assert.match(artwork, /Render zero visible text/);
 });
 
 /** ผู้ใช้: "อยากปรับโทนสี มูทให้ตรงกับเนื้อเรื่องด้วย" */

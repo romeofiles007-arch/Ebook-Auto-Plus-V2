@@ -11,6 +11,7 @@ tmp/
 *.epub
 
 # เครื่องมือ/แคชของเครื่องที่ใช้พัฒนา
+/extension/.ebook-plus-workspace
 .serena/
 .claude/
 node_modules/

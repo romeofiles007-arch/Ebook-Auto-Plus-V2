@@ -13,7 +13,7 @@ import { syncCoverTextFlags } from './cover-flags.js';
 import { resolveCoverTypography } from './cover-fonts.js';
 import { authorRefSummary, authorRefFor } from './imageRef.js';
 import { coverGeometry } from './budget.js';
-import { packAssets, toPdf } from '../typeset/compiler.js';
+import { packAssets, pageCount, toPdf } from '../typeset/compiler.js';
 import { buildDocument, buildItemsDocument } from '../typeset/template.js';
 import { buildDocx, readDocx } from './docx.js';
 import { countUnits } from './thai.js';
@@ -83,7 +83,9 @@ const safe = (s) => String(s || 'book').replace(/[\\/:*?"<>|]/g, '').slice(0, 60
  */
 const outFile = (book, suffix, ext) => {
   const name = safe(book?.outline?.title || book?.topic);
-  return `${name}/${name}${suffix ? ` - ${suffix}` : ''}.${ext}`;
+  const testLabel = book?.quickTest ? `เล่มทดสอบ ${book.id.slice(0, 8)}` : '';
+  const fileName = [name, testLabel, suffix].filter(Boolean).join(' - ');
+  return `${name}/${fileName}.${ext}`;
 };
 
 /**
@@ -169,10 +171,12 @@ export async function exportBookPdf(book, sections) {
   });
   const files = await packAssets(assets);
   assertPdfImagesPlaced(src, requiredImages);
+  const pages = book.quickTest ? (await pageCount(src, files)).physical : undefined;
   const blob = await toPdf(src, files);
   await download(blob, outFile(book, '', 'pdf'));
   return {
     size: blob.size,
+    ...(book.quickTest ? { pages } : {}),
     coverIncluded: haveFrontCover,
     frontCoverIncluded: haveFrontCover,
     backCoverIncluded: haveBackCover,

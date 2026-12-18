@@ -48,7 +48,11 @@ function fakeFlow(initial = {}) {
     if (sel === 'label.radio-option-selected')
       return s.page === 'sub' ? [node({ innerText: `radio_button_checked 🍌 ${s.model}` })] : [];
     if (sel === 'button')
-      return [node({ attrs: { 'aria-label': 'กลับ' }, click: () => { s.page = s.page === 'sub' ? 'main' : 'closed'; } })];
+      return [node({
+        attrs: { 'aria-label': 'กลับ' },
+        click: () => { if (!s.backNeedsTrustedClick) s.page = s.page === 'sub' ? 'main' : 'closed'; },
+        activate: () => { s.page = s.page === 'sub' ? 'main' : 'closed'; },
+      })];
     return [];
   };
   Object.defineProperty(panel, 'shown', { get: () => s.page !== 'closed' });
@@ -62,6 +66,7 @@ function run(flow, model = 'Nano Banana 2 Lite', ratio = '4:3') {
     visible: (el) => !!el?.shown,
     $$: (sel, root) => [...(root?.querySelectorAll?.(sel) ?? [])],
     realClick: (el) => el.click(),
+    trustedClick: async (resolve) => resolve().activate(),
     sleep: async () => {},
     waitSettled: async (getRoot) => getRoot(),
     escape: () => {},
@@ -116,4 +121,12 @@ test('ปุ่มเปิดแผงรู้จัก agent-action-button �
 
 test('an Agent panel left on its image subpage returns to the confirmation row before setting defaults', async () => {
   const flow = fakeFlow({ page: 'sub' }); await run(flow); assert.equal(flow.s.confirm, 'ไม่เลย'); assert.equal(flow.s.model, 'Nano Banana 2 Lite'); assert.equal(flow.s.count, 'x1'); assert.equal(flow.s.page, 'closed');
+});
+
+test('แผงที่ไม่รับคลิกสคริปต์ ใช้คลิกจริงย้อนกลับทั้งสองชั้นก่อนส่งงาน', async () => {
+  const flow = fakeFlow({ backNeedsTrustedClick: true });
+  await run(flow);
+  assert.equal(flow.s.page, 'closed');
+  assert.equal(flow.s.model, 'Nano Banana 2 Lite');
+  assert.equal(flow.s.count, 'x1');
 });

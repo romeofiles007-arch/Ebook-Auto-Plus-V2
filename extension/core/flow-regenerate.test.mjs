@@ -36,7 +36,7 @@ async function run(jobs, { alreadyGenerated = false, finishBatch = false } = {})
   });
   vm.runInContext(`class TestMachine { ${method} }
     globalThis.machine = new TestMachine();
-    Object.assign(machine, { book, missingAuthorFace: () => false, save: async () => {}, log() {}, emit() {}, stopFlowTabBusy: async () => true });`, context);
+    Object.assign(machine, { book, callFlow: flowCall, missingAuthorFace: () => false, save: async () => {}, log() {}, emit() {}, stopFlowTabBusy: async () => true });`, context);
   await context.machine.flowAgentBatches(jobs, [], new Map());
   return { calls, book };
 }

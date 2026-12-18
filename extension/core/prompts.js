@@ -2423,7 +2423,7 @@ export function flowPosterCoverPrompt({ book = {}, outline = {}, style = {}, peo
     : '';
   if (!back) {
     return [
-      `MOVIE POSTER — design this FRONT COVER exactly like the key art of a theatrical film poster, for a best-selling ${lang} ${kind} titled "${title}". It must stop someone scrolling past at thumbnail size.`,
+      `MOVIE POSTER — design this FRONT COVER exactly like the key art of a theatrical film poster, for a best-selling ${lang} ${kind}. It must stop someone scrolling past at thumbnail size.`,
       ...about,
       `KEY ART CONCEPT (make it big and dramatic, the way a film poster would): ${clip(style.visual_metaphor || d.signature_moment || outline.thesis, 400)}`,
       style.human_element ? `THE PERSON: ${clip(style.human_element, 250)}` : '',
@@ -2446,8 +2446,9 @@ export function flowPosterCoverPrompt({ book = {}, outline = {}, style = {}, peo
             coverTypographyRule(book),
             'No other words: no invented tagline, no credits block, no release date, no logo, no watermark. Signs, papers and screens in the scene stay blank.',
           ].filter(Boolean).join('\n')
-        : 'Keep calm space in the top third for the title (it is typeset later); no text in the image.',
-      'NEVER: an office, meeting room, desk, computer screen, laptop, notebook or phone on a table; background crowds or silhouettes of office workers; a person just standing, leaning or sitting in an ordinary room; flat even lighting; plain white system-font titles; a stock-photo look.',
+        : '',
+      'NEVER: an office, meeting room, desk, computer screen, laptop, notebook or phone on a table; background crowds or silhouettes of office workers; a person just standing, leaning or sitting in an ordinary room; flat even lighting; a stock-photo look.',
+      textBaked ? '' : 'ARTWORK ONLY: leave the top third clear. Render zero visible text: no lettering, pseudo-text, names, captions, labels or watermarks. Do not print any of the subject description on the canvas.',
     ].filter(Boolean).join('\n');
   }
   const c = book.backCoverCopy || {};

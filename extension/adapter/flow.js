@@ -22,7 +22,17 @@
    * แท็บ Flow ที่เปิดค้างไว้ก่อนรีโหลดส่วนขยายยังรันตัวขับรุ่นเก่าต่อ (เจอจริง: แก้แล้วยังขึ้นข้อความแบบเก่า)
    * service worker เห็นรุ่นไม่ตรงจะโหลดแท็บใหม่ให้เอง
    */
-  const ADAPTER_REV = 22;
+  const ADAPTER_REV = 25;
+  const ROUTE_KEY = 'ebookPlusFlowRoutes';
+  let preferredRoutes = {};
+  let observedRoutes = {};
+
+  function flowRoute(name, candidates) {
+    const preferred = preferredRoutes[name];
+    if (!Object.hasOwn(candidates, preferred)) return Object.entries(candidates);
+    const { [preferred]: first, ...fallback } = candidates;
+    return [[preferred, first], ...Object.entries(fallback)];
+  }
 
   /**
    * ตัวขับที่ถูกตัดขาด (กดโหลดส่วนขยายใหม่ระหว่างงาน) ยังวิ่งงานค้างต่อในหน้าเดิมได้ แล้วชนกับตัวขับใหม่ในหน้าเดียวกัน
@@ -304,11 +314,12 @@
     const chip = SEL.agentChip();
     if (!chip) return null;
     const editor = SEL.editor();
+    const labels = ['Settings', 'การตั้งค่า', 'Agent settings', 'การตั้งค่า Agent'];
     for (let root = chip.parentElement; root && root !== document.body; root = root.parentElement) {
       const settings = $$('button', root).filter((button) => visible(button) && (
-        ['Settings', 'การตั้งค่า'].includes(button.getAttribute('aria-label')) ||
-        ['Settings', 'การตั้งค่า'].includes(button.getAttribute('title')) ||
-        ['Settings', 'การตั้งค่า'].includes(text(button)) ||
+        labels.includes(button.getAttribute('aria-label')) ||
+        labels.includes(button.getAttribute('title')) ||
+        labels.includes(text(button)) ||
         (allowClass && button.matches('button.settings-trigger-button'))
       ));
       if (settings.length === 1) return settings[0];
@@ -856,9 +867,19 @@
        * เดิมวางไฟล์ใหม่ทุกรูปทุกรอบ project หนึ่งเล่มจึงมีรูปผู้เขียนซ้ำสิบกว่าใบ
        * ตอนนี้หา tile เดิมก่อนเสมอ อัปโหลดเฉพาะครั้งแรกที่ยังไม่มี
        */
-      if (r.tile && (await attachFromPicker(r.tile).catch(() => false))) continue;
-      if (r.name && r.name !== r.tile && (await attachFromPicker(r.name).catch(() => false))) continue;
-      if (r.tile && (await attachFromTile(r.tile).catch(() => false))) continue;
+      let added = false;
+      for (const [route, attach] of flowRoute('reference', {
+        picker: async () =>
+          (r.tile && (await attachFromPicker(r.tile).catch(() => false))) ||
+          (r.name && r.name !== r.tile && (await attachFromPicker(r.name).catch(() => false))),
+        tile: () => r.tile && attachFromTile(r.tile).catch(() => false),
+      })) {
+        if (!(await attach())) continue;
+        if (r.tile) observedRoutes.reference = route;
+        added = true;
+        break;
+      }
+      if (added) continue;
       if (r.dataUrl) upload.push(r);
     }
     if (!upload.length) return chips().length - start;
@@ -1211,7 +1232,12 @@
     let cap = armCapture(waitMs, size);
     try {
       await openTileMenu(id);
-      const dl = menuItem('download');
+      const menuItems = $$('[role="menuitem"]').filter(visible);
+      const entry = flowRoute('download', {
+        icon: () => menuItems.filter((item) => text(item).startsWith('download')),
+        label: () => menuItems.filter((item) => /^(download|ดาวน์โหลด)$/i.test(item.getAttribute('aria-label') || text(item))),
+      }).map(([route, find]) => ({ route, matches: find() })).find(({ matches }) => matches.length === 1);
+      const dl = entry?.matches[0];
       if (!dl) throw new Error('ไม่พบเมนูดาวน์โหลดของภาพ');
       realClick(dl);
       const pick = await waitFor(() => $$('[role="menuitem"]').find((m) => visible(m) && text(m).startsWith(size)), {
@@ -1229,6 +1255,7 @@
         }
         const why = verify ? await verify(blob) : '';
         if (!why) {
+          if (verify) observedRoutes.download = entry.route;
           escape();
           return blob;
         }
@@ -1296,17 +1323,27 @@
   const byAria = (labels, root = document, tag = 'button') => $$(tag, root).filter((b) => labels.includes(b.getAttribute('aria-label')));
   const agentPanel = () => document.querySelector('flow-agent-panel');
   const agentBusy = () => !!byAria(AL.stop).find(visible);
+  let agentSettingsRoute = '';
   const agentSettingsTrigger = () => {
     if (!agentOn()) return null;
     /**
      * พ.ย. 2026: ปุ่มในช่องพิมพ์เป็น button.agent-action-button aria-label="การตั้งค่า Agent" (ไอคอน settings_2)
      * ชื่อไม่ตรง "Settings"/"การตั้งค่า" เป๊ะ ตัวหาแบบเดิมจึงไม่เจอ → "รอ ปุ่ม Settings ข้าง Agent ไม่เจอ" (เห็นจริง)
      */
-    return (
-      $$('flow-prompt-box button.agent-action-button, flow-base-prompt-box button.agent-action-button').find(visible) ||
-      scopedAgentSettings() ||
-      scopedAgentSettings(true)
-    );
+    for (const [route, find] of flowRoute('settings', {
+      action: () => {
+        const matches = $$('flow-prompt-box button.agent-action-button, flow-base-prompt-box button.agent-action-button').filter(visible);
+        return matches.length === 1 ? matches[0] : null;
+      },
+      scoped: () => scopedAgentSettings() || scopedAgentSettings(true),
+    })) {
+      const button = find();
+      if (button) {
+        agentSettingsRoute = route;
+        return button;
+      }
+    }
+    return null;
   };
   const AGENT_GAP_MS = 2 * 60000; // เว้นอย่างน้อย 2 นาทีระหว่างข้อความที่ส่งให้ Agent (ค่าเดียวกับโปรเจกต์ Youtube)
   let lastAgentPromptAt = 0;
@@ -1427,6 +1464,32 @@
     });
   }
 
+  async function backFromAgentSettings(getPage, label) {
+    const findBack = () => {
+      const page = getPage();
+      return page && (byAria(AL.back, page).find(visible) || iconButton('arrow_back', page));
+    };
+    const waitForExit = (timeout) => waitFor(() => !getPage(), { timeout, label });
+    const button = findBack();
+    if (button) {
+      button.click();
+      if (await waitForExit(1500).catch(settingTimeout)) return;
+      if (findBack()) {
+        // บางหน้า Flow รับเฉพาะคลิกจริง และอาจวาดปุ่มกลับใหม่หลังค่าบันทึกเสร็จ
+        try {
+          await trustedClick(findBack);
+        } catch (error) {
+          if (!getPage()) return;
+          throw error;
+        }
+        if (await waitForExit(4000).catch(settingTimeout)) return;
+      }
+    }
+    if (getPage()) escape();
+    if (await waitForExit(5000).catch(settingTimeout)) return;
+    throw Object.assign(new Error(`${label}ไม่สำเร็จ — กด “กลับ” ในแผง Agent แล้วกด “ทำต่อ” ใน Studio`), { code: 'wrong_place' });
+  }
+
   async function configureAgentRows(model, ratio, openPanel) {
     const panel = () => (visible(agentPanel()) ? agentPanel() : null);
     const radios = () => panel() ? $$('button[role="radio"]', panel()).filter(visible) : [];
@@ -1436,12 +1499,7 @@
       const p = panel();
       return p && $$('label.radio-option', p).some(visible) ? p : null;
     };
-    if (sub()) {
-      const back = byAria(AL.back, panel()).find(visible);
-      if (!back) throw new Error('กลับหน้าหลักของ Agent settings ไม่ได้');
-      back.click();
-      await waitFor(() => !sub(), { timeout: 4000, label: 'กลับหน้าหลักของ Agent settings' });
-    }
+    if (sub()) await backFromAgentSettings(sub, 'กลับหน้าหลักของ Agent settings');
     const never = () => unique(radios().filter((b) => AL.never.test(text(b))));
     await applyFlowSetting('Never', () => on(never()), never, panel);
     await applyFlowSetting('ค่าเริ่มต้นของรูปภาพ', () => !!sub(), () => unique($$('button.image-defaults-row', panel()).filter(visible)), panel);
@@ -1459,14 +1517,8 @@
     if (!sameModel(st.model, model) || st.ratio !== ratio || st.count !== 'x1') {
       throw new Error('ค่าเริ่มต้นของรูปภาพใน Agent เปลี่ยนระหว่างตั้งค่า (' + st.model + ' · ' + st.ratio + ' · ' + st.count + ') — หยุดก่อนส่ง prompt');
     }
-    for (let i = 0; i < 3 && (sub() || openPanel()); i++) {
-      const back = byAria(AL.back, panel() ?? document).find(visible);
-      if (!back) break;
-      realClick(back);
-      await sleep(700);
-    }
-    if (sub() || openPanel()) escape();
-    await waitFor(() => !sub() && !openPanel(), { timeout: 5000, label: 'ปิดการตั้งค่า Agent' });
+    if (sub()) await backFromAgentSettings(sub, 'ออกจากค่าเริ่มต้นของรูปภาพ');
+    if (openPanel()) await backFromAgentSettings(openPanel, 'ปิดการตั้งค่า Agent');
     await sleep(500);
   }
 
@@ -1487,6 +1539,8 @@
       if (!(await waitFor(openPanel, { timeout: 4000, label: 'Agent settings' }).catch(() => null))) {
         await trustedClick(await waitFor(agentSettingsTrigger, { label: 'ปุ่ม Settings ข้าง Agent' }));
       }
+      await waitFor(openPanel, { label: 'Agent settings' });
+      observedRoutes.settings = agentSettingsRoute;
     }
     await waitFor(openPanel, { label: 'Agent settings' });
     await waitSettled(openPanel);
@@ -1967,7 +2021,7 @@
      * ห้ามสั่งวาดใหม่ — ใช้ภาพเดิมที่อยู่ใน project ต่อเลย ไม่ให้เกิดภาพซ้ำ
      */
     const done = SEL.tiles().find((t) => t.getAttribute('aria-label') === args.name && tileId(t));
-    if (done && !args.onlyExisting && args.reuse !== false) {
+    if (done && !args.onlyExisting && args.reuse !== false && !args.requireRefs) {
       at('ใช้ภาพเดิมที่ตั้งชื่อไว้แล้ว');
       return finishTile(tileId(done), args, { reused: true });
     }
@@ -2002,6 +2056,12 @@
       } catch (e) {
         attachError = e?.message || String(e);
         await clearRefs();
+      }
+      if (args.requireRefs && (attachError || attached !== args.refs.length)) {
+        const detail = attachError || `แนบรูปอ้างอิงได้ ${attached}/${args.refs.length} ภาพ`;
+        const e = new Error(`แนบภาพต้นแบบตัวละครไม่ครบ (${detail}) — หยุดก่อนส่งคำสั่งสร้างภาพ`);
+        e.code = 'refs_not_attached';
+        throw e;
       }
     }
     at('วาง prompt');
@@ -2152,7 +2212,17 @@
     at('');
     unstickShrink();
     try {
-      return await OPS[op](args);
+      const locale = document.documentElement.lang;
+      const profile = !args.learnRoutes && !pageTranslated() && typeof chrome !== 'undefined'
+        ? (await chrome.storage?.local?.get(ROUTE_KEY).catch(() => null))?.[ROUTE_KEY]
+        : null;
+      preferredRoutes = profile?.rev === ADAPTER_REV && profile.locale === locale ? profile.routes || {} : {};
+      observedRoutes = {};
+      const result = await OPS[op](args);
+      if (args.learnRoutes && locale && !pageTranslated() && Object.keys(observedRoutes).length) {
+        result.routeEvidence = { rev: ADAPTER_REV, locale, routes: observedRoutes };
+      }
+      return result;
     } catch (e) {
       if (stage) e.message = `${e.message} (ขั้น: ${stage})`;
       throw e;
@@ -2169,7 +2239,9 @@
    * Chrome แปลหน้านี้ไปแล้ว (ใส่คลาส translated-ltr/rtl ที่ <html>) — ข้อความ ชื่อรุ่น และชื่อไอคอนถูกเปลี่ยนทั้งหน้า
    * service worker จะโหลดแท็บใหม่ให้ตอนว่าง ซึ่งตอนนั้น adapter/no-translate.js กันการแปลไว้ตั้งแต่เริ่มโหลด
    */
-  const pageTranslated = () => /\btranslated-(ltr|rtl)\b/.test(document.documentElement.className || '');
+  function pageTranslated() {
+    return /\btranslated-(ltr|rtl)\b/.test(document.documentElement.className || '');
+  }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === 'flow.ping') {

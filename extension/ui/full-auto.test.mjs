@@ -5,12 +5,14 @@ import {readFile} from 'node:fs/promises';
 const source=await readFile(new URL('./studio.js',import.meta.url),'utf8');
 const start=source.indexOf('async function runFullAuto()');
 const fn=source.slice(start,source.indexOf('\n}',start)+2);
+const setupStart = source.indexOf('function enableAutoPilot()');
+const setup = source.slice(setupStart, source.indexOf('\n}', setupStart) + 2);
 function fixture(overrides={}) {
  const nodes={title:{value:'หัวข้อ'},coverMode:{value:'prompt',dispatchEvent(){}},figureMode:{value:'prompt',dispatchEvent(){}},fullAuto:{}};
  let creates=0;
- const scope={fullAutoRunning:false,machineBusy:false,hasPendingTurn:()=>false,clearImageGiveUp:async()=>{},$:id=>nodes[id],status(){},pickedAuthorRefTargets:()=>[],on:()=>false,setupAuthorPhoto:null,Event:class{},addEvent(){},outlineDirection:{titleBase:'หัวข้อ',name:'ผู้ใช้เลือกไว้'},create:async()=>{creates++;return true},stopAutoPilot(){scope.fullAutoRunning=false},ask(){throw Error('unexpected confirmation')},useTextApi:()=>false,apiKeyValue:'',...overrides};
+ const scope={fullAutoRunning:false,quickTestRunning:false,machineBusy:false,hasPendingTurn:()=>false,clearImageGiveUp:async()=>{},$:id=>nodes[id],status(){},pickedAuthorRefTargets:()=>[],on:()=>false,setupAuthorPhoto:null,Event:class{},addEvent(){},outlineDirection:{titleBase:'หัวข้อ',name:'ผู้ใช้เลือกไว้'},create:async()=>{creates++;return true},stopAutoPilot(){scope.fullAutoRunning=false},ask(){throw Error('unexpected confirmation')},useTextApi:()=>false,apiKeyValue:'',...overrides};
  scope.runState=()=>{};
- const run=vm.runInNewContext('('+fn+')',scope);
+ const run=vm.runInNewContext(`${setup}\n(${fn})`,scope);
  return {run,nodes,scope,count:()=>creates};
 }
 test('one click starts once, keeps selected outline, converts prompt images without confirmation',async()=>{

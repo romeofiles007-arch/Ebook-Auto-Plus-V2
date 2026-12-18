@@ -38,7 +38,7 @@ import { findRepeats, repeatInstruction, removeNearDuplicates } from './repetiti
 import { checkKlon } from './thai-rhyme.js';
 import { wantsLetteringRef, renderTitleLettering, LETTERING_REF_RULE } from './title-lettering.js';
 import { flowAccount, flowProjectId } from './flow-account.js';
-import { flowCall, flowStatus, flowRatioFor, flowPrompt, flowPolicySafe, isFlowPolicy, flowCollectionFor, FLOW_MODELS, FLOW_RATIOS, FLOW_REF_COLLECTION, FLOW_CAST_COLLECTION, fictionCast, charRefName, castInText, castPhotoName } from './flow.js';
+import { flowCall, flowStatus, flowRatioFor, flowPrompt, flowPolicySafe, isFlowPolicy, flowCollectionFor, mergeFlowRouteEvidence, FLOW_MODELS, FLOW_RATIOS, FLOW_REF_COLLECTION, FLOW_CAST_COLLECTION, fictionCast, charRefName, castInText, castPhotoName } from './flow.js';
 
 export const STEPS = [
   'health',
@@ -3897,6 +3897,7 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
     for (let i = 0; i < cast.length; i++) {
       if (this.stopRequested) throw new Halt('หยุดโดยผู้ใช้');
       const c = cast[i];
+      const requirePhoto = !!(this.book.quickTest && c.photo);
       /**
        * ผู้ใช้แนบรูปตัวละครนี้ไว้ = ใช้รูปนั้นเป็นต้นแบบของ "หน้าตา" แล้ววาดเป็นภาพต้นแบบในสไตล์ของเล่ม
        * เดิมแนบรูปถ่ายไปกับฉากตรง ๆ: ตัวละครนั้นไม่มีภาพใน "00 ตัวละคร" และภาพที่ได้กลายเป็นภาพถ่ายปนภาพวาด
@@ -3907,6 +3908,7 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
         const ready = photo?.blob ? await prepareRefImage(photo.blob).catch(() => null) : null;
         if (ready) photoRef = { name: castPhotoName(c.seedSlot), dataUrl: ready.dataUrl };
       }
+      if (requirePhoto && !photoRef) throw new Halt(`เล่มทดสอบ: เปิดรูปที่แนบไว้ของ ${c.name} ไม่ได้ กรุณาแนบรูปใหม่`);
       // เลือกมาจากคลังตัวละคร = ภาพต้นแบบที่วาดไว้แล้ว ใช้ตรง ๆ ไม่วาดใหม่ หน้าตาจึงเหมือนเล่มก่อนทุกอย่าง
       if (c.fromLibrary && photoRef) {
         this.log('ok', `ตัวละคร ${c.name}: ใช้ภาพต้นแบบจากคลังตัวละคร`);
@@ -3918,7 +3920,7 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
       let asset = await db.loadAsset(this.book.id, name).catch(() => null);
       // ตัวละครเปลี่ยนไปแล้ว วาดใหม่ · ภาพที่วาดจากคำบรรยายเพราะ Flow ไม่รับรูปถ่าย (photoFallback) ใช้ต่อได้ ไม่ลองรูปเดิมซ้ำทุกรอบ
       const sameSource = !!asset?.meta?.fromPhoto === !!photoRef || (photoRef && asset?.meta?.photoFallback);
-      if (asset?.blob && (asset.meta?.character !== c.name || !sameSource)) asset = null;
+      if (asset?.blob && (asset.meta?.character !== c.name || !sameSource || (requirePhoto && !asset.meta?.referenceVerified))) asset = null;
       /**
        * ตัวเอกที่ผู้ใช้แนบรูปมา ต้องได้ภาพต้นแบบใน "00 ตัวละคร" ก่อนสร้างภาพจริงเสมอ (ผู้ใช้สั่ง)
        * เจอจริง: วาดจากรูปไม่ผ่าน → เดิมแนบรูปถ่ายดิบไปกับทุกฉากและปก ได้ภาพถ่ายปนภาพวาด และ Flow ปัดตกปกหน้า
@@ -3930,13 +3932,14 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
        * ลองใหม่ได้หลัง 12 ชั่วโมง หรือเมื่อแก้คำบรรยายตัวละครแล้ว
        */
       const castFail = this.book.imagePhase?.castFailed?.[c.name];
-      if (!asset?.blob && castFail && Date.now() - castFail.at < FLOW_PLAIN_BLOCK_MS && castFail.appearance === (c.appearance || '')) {
+      if (!requirePhoto && !asset?.blob && castFail && Date.now() - castFail.at < FLOW_PLAIN_BLOCK_MS && castFail.appearance === (c.appearance || '')) {
         this.log('warn', `ข้ามภาพต้นแบบของ ${c.name} — รอบก่อน Flow ไม่รับ (${castFail.why || 'วาดไม่ผ่าน'}) · ภาพที่มีตัวละครนี้จะวาดจากคำบรรยายแทน`);
         out.push({ ...c, ref: null });
         continue;
       }
       let lastCastError = '';
-      const tries = photoRef ? [photoRef, photoRef, null] : [null];
+      const tries = photoRef ? [photoRef, photoRef] : [];
+      if (!requirePhoto) tries.push(null);
       for (let t = 0; !asset?.blob && t < tries.length; t++) {
         const from = tries[t];
         const fallback = !!photoRef && !from;
@@ -3953,6 +3956,7 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
           prompt: flowPrompt({ kind: 'character', prompt: P.characterSheetPrompt(this.book, c, { styleKey, color: P.figureColorOn(this.book), fromPhoto: !!from, photoAsInspiration: inspired }) }, { label: '3:4', loss: 0 }),
           ratio: '3:4',
           refs: from ? [from] : [],
+          requireRefs: requirePhoto,
           models: FLOW_MODELS,
           hires: false,
           reuse: t === 0,
@@ -3960,6 +3964,7 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
           refCollection: FLOW_REF_COLLECTION,
         }, `ภาพต้นแบบตัวละคร ${c.name}`, { peopleOptional: false });
         if (!res.ok) {
+          if (requirePhoto && res.code === 'refs_not_attached') throw new Halt(`เล่มทดสอบ: แนบรูปของ ${c.name} ใน Flow ไม่สำเร็จ · ${res.error}`);
           if (res.code === 'not_free') throw new Halt(res.error);
           // "พบกิจกรรมที่ผิดปกติ" ตั้งแต่ขั้นวาดตัวละคร = หยุดทั้งงานภาพ ไม่ลองแบบถัดไป (stopFlowUnusual)
           if (res.code === 'unusual_activity' || /กิจกรรมที่ผิดปกติ|unusual activity/i.test(res.error || ''))
@@ -3969,12 +3974,13 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
           continue; // รอก่อนลองแบบถัดไปอยู่ใน flowPace
         }
         const blob = await db.dataUrlToBlob(res.dataUrl);
-        const meta = { kind: 'character', character: c.name, from: 'flow', fromPhoto: !!from, photoFallback: fallback, novelStyle: P.NOVEL_STYLE_V };
+        const meta = { kind: 'character', character: c.name, from: 'flow', fromPhoto: !!from, photoFallback: fallback, referenceVerified: requirePhoto, novelStyle: P.NOVEL_STYLE_V };
         await db.saveAsset(this.book.id, name, blob, meta);
         await W.saveBookImage(this.book, name, blob, { folder: 'characters' });
         asset = { blob, meta };
       }
       if (!asset?.blob) {
+        if (requirePhoto) throw new Halt(`เล่มทดสอบ: สร้างภาพต้นแบบของ ${c.name} จากรูปที่แนบไม่สำเร็จ · ${lastCastError}`);
         if (lastCastError) {
           const castFailed = { ...(this.book.imagePhase?.castFailed || {}), [c.name]: { at: Date.now(), why: lastCastError.slice(0, 160), appearance: c.appearance || '' } };
           this.book.imagePhase = { ...(this.book.imagePhase || {}), castFailed };
@@ -3993,6 +3999,7 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
         }
       }
       const ready = await prepareRefImage(asset.blob).catch(() => null);
+      if (requirePhoto && !ready) throw new Halt(`เล่มทดสอบ: เปิดภาพต้นแบบของ ${c.name} เพื่อแนบกับฉากไม่ได้`);
       out.push({ ...c, ref: ready ? { name, dataUrl: ready.dataUrl } : null });
     }
     const have = out.filter((c) => c.ref).map((c) => c.name);
@@ -4082,7 +4089,7 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
    */
   async flowMake(args, what, { peopleOptional = true } = {}) {
     let res = await this.flowMakeOnce(args, what);
-    if (!isFlowPolicy(res)) return res;
+    if (args.requireRefs || !isFlowPolicy(res)) return res;
     for (const level of peopleOptional ? [1, 2] : [1]) {
       if (this.stopRequested) return res;
       this.log(
@@ -4103,7 +4110,7 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
   async flowMakeOnce(args, what) {
     const blockedAt = Number(this.book.imagePhase?.flowPlainBlockedAt) || 0;
     if (Date.now() - blockedAt > FLOW_PLAIN_BLOCK_MS) {
-      const res = await flowCall('generate', args, { timeoutMs: 9 * 60000 });
+      const res = await this.callFlow('generate', args, { timeoutMs: 9 * 60000 });
       if (!isFlowUnusual(res)) return res;
       this.book.imagePhase = { ...(this.book.imagePhase || {}), flowPlainBlockedAt: Date.now() };
       await this.save();
@@ -4114,13 +4121,13 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
 
   async flowViaAgent(args, what) {
     // ภาพที่ตั้งชื่อนี้ไว้แล้วใน project (รอบก่อนวาดเสร็จแต่ขั้นหลังพลาด) — ใช้ภาพเดิม ไม่สั่งวาดซ้ำ
-    if (args.reuse !== false || args.reuseNamed) {
+    if (!args.requireRefs && (args.reuse !== false || args.reuseNamed)) {
       const old = await flowCall('generate', { ...args, onlyExisting: true, mediaId: '' }, { timeoutMs: 3 * 60000 });
       if (old.ok && old.dataUrl) return old;
     }
     this.log('ok', `${what}: สร้างผ่าน Flow Agent`);
     const refs = args.refs || [];
-    const res = await flowCall(
+    const res = await this.callFlow(
       'agentBatch',
       {
         shots: [{ name: args.name, key: P.flowAgentShotKey(0), line: P.flowAgentSingleLine(args.prompt) }],
@@ -4136,7 +4143,16 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
     if (isFlowUnusual(res)) return { ok: false, code: 'unusual_activity', error: res.error || 'Flow Agent แจ้งว่า: เราพบกิจกรรมที่ผิดปกติบางอย่าง' };
     const mediaId = res.ok ? res.mediaIds?.[args.name] : '';
     if (!mediaId) return { ok: false, code: res.code || 'agent_missing', error: res.error || `Flow Agent วาด${what}ไม่ได้` };
-    return flowCall('generate', { ...args, refs: [], onlyExisting: true, mediaId, collection: '' }, { timeoutMs: 9 * 60000 });
+    return this.callFlow('generate', { ...args, refs: [], onlyExisting: true, mediaId, collection: '' }, { timeoutMs: 9 * 60000 });
+  }
+
+  async callFlow(op, args, options) {
+    if (!this.book.quickTest) return flowCall(op, args, options);
+    const res = await flowCall(op, { ...args, learnRoutes: true }, options);
+    if (res.ok && !res.attachError && res.routeEvidence) {
+      this.book.imagePhase.routeEvidence = mergeFlowRouteEvidence(this.book.imagePhase.routeEvidence, res.routeEvidence);
+    }
+    return res;
   }
 
   /**
@@ -4320,7 +4336,7 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
       if (refs.length > 4) {
         return this.stopFlowTabBusy(j, `ภาพ ${j.name} ต้องแนบต้นแบบ ${refs.length} ภาพ แต่ Flow แนบได้ไม่เกิน 4 ภาพ`, jobs, jobs.indexOf(j), genErrors, 'refs_not_attached');
       }
-      const single = await flowCall(
+      const single = await this.callFlow(
         'agentBatch',
         {
           shots: [{ name: s.name, key: P.flowAgentShotKey(0), line: P.flowAgentShotLine(s, 0) }],
@@ -4409,7 +4425,7 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
         const timer = setInterval(beat, 30000);
         let res;
         try {
-          res = await flowCall(
+          res = await this.callFlow(
             'agentBatch',
             {
               shots: shots.map((s, i) => ({ name: s.name, key: P.flowAgentShotKey(i), line: P.flowAgentShotLine(s, i) })),
@@ -4542,6 +4558,10 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
       const coverNeedsCleanArtwork = existing && j.kind === 'cover' && !textIn && !existing.meta?.artworkOnly;
       // ปกนิยายที่วาดไว้เป็นภาพเปล่า (ก่อนเปลี่ยนเป็นโปสเตอร์มีตัวหนังสือ) วาดใหม่
       const coverNeedsText = existing && textIn && !existing.meta?.textBaked;
+      const lead = (c) => (c.seedSlot === 'hero' || c.seedSlot === 'heroine' ? 0 : c.seedSlot ? 1 : 2);
+      const onCover = j.name === 'cover-front.png' ? castRefs.filter((c) => c.ref).sort((a, b) => lead(a) - lead(b)).slice(0, 2) : [];
+      const coverNeedsCast = !!(this.book.quickTest && onCover.some((c) => c.photo));
+      const canReuse = !rejected && !coverNeedsCleanArtwork && !coverNeedsText && (!coverNeedsCast || !!existing?.meta?.referenceVerified);
       // นิยาย: ภาพที่วาดไว้ด้วยสไตล์รุ่นเก่า (ปกภาพถ่าย/สเก็ตช์ย้อมสี) วาดใหม่ให้เข้าชุดกันทั้งเล่ม · ลวดลายไม่เกี่ยว
       const staleNovelStyle = existing && fiction && j.kind !== 'pattern' && existing.meta?.from === 'flow' && existing.meta?.novelStyle !== P.NOVEL_STYLE_V;
       // ปกที่ Flow วาดด้วยสูตรเก่า (ก่อนใช้ prompt ของ Art Director ตรง ๆ) วาดใหม่ครั้งเดียว
@@ -4550,7 +4570,7 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
       const needCoverV = j.name === 'cover-back.png' ? P.FLOW_BACK_COVER_V : P.FLOW_COVER_V;
       const staleCoverPrompt = existing && j.kind === 'cover' && existing.meta?.from === 'flow' && (Number(existing.meta?.coverPromptV) || 0) < needCoverV;
       const noAuthorFace = j.kind === 'interior' && this.missingAuthorFace(existing, authorFig);
-      if (existing && !rejected && !coverNeedsCleanArtwork && !coverNeedsText && !staleNovelStyle && !staleCoverPrompt && !noAuthorFace && (await validatePhase2Asset(existing, j)).ok) {
+      if (existing && canReuse && !staleNovelStyle && !staleCoverPrompt && !noAuthorFace && (await validatePhase2Asset(existing, j)).ok) {
         this.log('ok', `ภาพ ${index + 1}/${jobs.length} · ${j.what}: มีไฟล์ที่ผ่านตรวจแล้ว ข้ามการสร้างซ้ำ (${j.name})`);
         /**
          * ข้ามภาพแต่ต้องปักธงตามภาพที่มีจริงด้วย — ทางบันทึกภาพปักธงนี้ แต่ทางข้ามเดิมไม่ปัก
@@ -4655,13 +4675,9 @@ ${multiTheme ? '- ภาพหน้าคั่นหมวด: target เป�
        * ปกนิยายยังแนบภาพต้นแบบตัวละครหลักสองตัวไว้ เพื่อให้ถ้ามีคนบนปก หน้าตาตรงกับในเล่ม
        */
       let castNote = '';
-      let onCover = [];
-      if (novelCover && j.name === 'cover-front.png') {
-        const lead = (c) => (c.seedSlot === 'hero' || c.seedSlot === 'heroine' ? 0 : c.seedSlot ? 1 : 2);
-        onCover = castRefs.filter((c) => c.ref).sort((a, b) => lead(a) - lead(b)).slice(0, 2);
+      if (onCover.length) {
         for (const c of onCover) refs.push(c.ref.upload ? { name: c.ref.name, dataUrl: c.ref.dataUrl } : { tile: c.ref.name, name: c.ref.name, dataUrl: c.ref.dataUrl });
-        if (onCover.length)
-          castNote = `
+        castNote = `
 
 CHARACTER REFERENCES: ${onCover.map((c, i) => `attached image ${i + 1} = ${c.name}`).join(' · ')}. If a person appears on this cover, it is one of these characters — keep their face and hair identity from the reference, dress them for the story moment on this cover (not in the sheet's outfit), and render them in this cover's own style, light and composition (never copy the sheet's pose or plain background).`;
       }
@@ -4764,7 +4780,7 @@ CHARACTER REFERENCES: ${onCover.map((c, i) => `attached image ${i + 1} = ${c.nam
         };
         await this.save();
         // Flow ปัดตกมาแล้ว และนี่คือรอบสุดท้าย = เปลี่ยนคำขอ (ไม่แนบภาพต้นแบบตัวละคร) แทนการส่งซ้ำแบบเดิม
-        const plain = !!flowError && attempt === MAX_FLOW_ATTEMPTS && plainRefs.length < refs.length;
+        const plain = !coverNeedsCast && !!flowError && attempt === MAX_FLOW_ATTEMPTS && plainRefs.length < refs.length;
         const sendPrompt = plain ? plainPrompt : prompt;
         const sendRefs = plain ? plainRefs : refs;
         if (plain && !fromAgent) this.log('warn', `ภาพ ${index + 1}/${jobs.length} · ${j.what}: Flow ปัดตกคำขอเดิม — รอบนี้ส่งแบบไม่แนบภาพต้นแบบตัวละคร`);
@@ -4772,7 +4788,7 @@ CHARACTER REFERENCES: ${onCover.map((c, i) => `attached image ${i + 1} = ${c.nam
           'ok',
           `ภาพ ${index + 1}/${jobs.length} · ${j.what}: ${fromAgent ? 'ดึงภาพที่ Agent วาดไว้' : `ส่งให้ Flow วาด ${ratio.label}`}` +
             (ratio.loss >= 0.01 ? ` (ตัดขอบลงช่องราว ${Math.round(ratio.loss * 100)}%)` : ' (ตรงช่องพอดี ไม่ต้องครอป)') +
-            (!fromAgent && sendRefs.length ? ` · แนบ${authorRef ? 'รูปผู้เขียน' : 'ปกหน้า'}เป็นตัวอ้างอิง` : '') +
+            (!fromAgent && sendRefs.length ? ` · ส่งรูปอ้างอิง ${sendRefs.length} รูป${onCover.length ? ` (ตัวละคร ${onCover.map((c) => c.name).join(', ')})` : ''}` : '') +
             (attempt > 1 ? ` · ครั้งที่ ${attempt}` : ''),
         );
 
@@ -4781,20 +4797,24 @@ CHARACTER REFERENCES: ${onCover.map((c, i) => `attached image ${i + 1} = ${c.nam
           prompt: sendPrompt,
           ratio: ratio.label,
           refs: fromAgent ? [] : sendRefs,
+          requireRefs: coverNeedsCast,
           models: FLOW_MODELS,
           hires: true,
-          reuse: !rejected && attempt > 1 && !plain,
+          reuse: canReuse && attempt > 1 && !plain,
           // ทาง Agent: ภาพชื่อนี้ใน project มาจากคำสั่งของเล่มนี้เอง (รอบที่ถูกหยุดกลางทาง) — ใช้ได้ ไม่สั่งวาดซ้ำ
-          reuseNamed: !rejected && !plain,
+          reuseNamed: canReuse && !plain,
           onlyExisting: fromAgent,
           mediaId: fromAgent ? this.book.imagePhase?.agentMediaIds?.[j.name] || '' : '',
           collection: fromAgent ? '' : flowCollectionFor(this.book, j),
           refCollection: FLOW_REF_COLLECTION,
         };
-        const res = await (fromAgent ? flowCall('generate', genArgs, { timeoutMs: 9 * 60000 }) : this.flowMake(genArgs, j.what));
+        const res = await (fromAgent ? this.callFlow('generate', genArgs, { timeoutMs: 9 * 60000 }) : this.flowMake(genArgs, j.what));
         if (!res.ok) {
           flowError = res.error || 'Flow ไม่ส่งภาพกลับมา';
           this.log('warn', `ภาพ ${index + 1}/${jobs.length} · ${j.what}: ${flowError}`);
+          if (coverNeedsCast && (res.code === 'refs_not_attached' || isFlowPolicy(res))) {
+            return this.stopFlowTabBusy(j, `เล่มทดสอบ: สร้างปกพร้อมรูปอ้างอิงของ ${onCover.map((c) => c.name).join(', ')} ไม่สำเร็จ · ${flowError}`, jobs, index, genErrors, res.code);
+          }
           if (res.code === 'tab_busy') return this.stopFlowTabBusy(j, flowError, jobs, index, genErrors);
           if (res.code === 'flow_pending') return this.stopFlowTabBusy(j, flowError, jobs, index, genErrors, 'flow_pending');
           if (res.code === 'wrong_place') return this.stopFlowTabBusy(j, flowError, jobs, index, genErrors, 'wrong_place');
@@ -4854,6 +4874,7 @@ CHARACTER REFERENCES: ${onCover.map((c, i) => `attached image ${i + 1} = ${c.nam
               novelStyle: fiction ? P.NOVEL_STYLE_V : null,
               coverPromptV: j.kind === 'cover' ? needCoverV : null,
               authorFace: j.kind === 'interior' && !!authorFig?.ref,
+              referenceVerified: coverNeedsCast,
               targetWidthMm: j.widthMm || null,
               targetHeightMm: j.heightMm || null,
               aspect: j.aspect || null,
@@ -5006,6 +5027,10 @@ CHARACTER REFERENCES: ${onCover.map((c, i) => `attached image ${i + 1} = ${c.nam
         await this.figures();
         this.job.step = resumeStep;
         await this.save();
+        if (this.book.quickTest && this.book.contentMode !== 'items' && this.book.figureMode === 'auto' &&
+            !this.book.figures?.some((f) => f.kind === 'image' && f.prompt && f.name)) {
+          throw new Halt('เล่มทดสอบยังไม่มีแผนภาพประกอบ กดทำต่อเพื่อลองวางแผนภาพอีกครั้ง');
+        }
       }
     }
 

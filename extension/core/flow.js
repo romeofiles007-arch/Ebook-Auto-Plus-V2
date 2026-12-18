@@ -245,6 +245,27 @@ export async function flowStatus() {
   }
 }
 
+export function mergeFlowRouteEvidence(previous, sample) {
+  if (!Number.isSafeInteger(sample?.rev) || !/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(sample?.locale || '')) return previous;
+  const options = { settings: ['action', 'scoped'], reference: ['picker', 'tile'], download: ['icon', 'label'] };
+  const routes = Object.fromEntries(Object.entries(options).filter(([key, values]) => values.includes(sample.routes?.[key])).map(([key]) => [key, sample.routes[key]]));
+  if (!Object.keys(routes).length) return previous;
+  const compatible = previous?.rev === sample.rev && previous.locale === sample.locale;
+  return { rev: sample.rev, locale: sample.locale, routes: { ...(compatible ? previous.routes : {}), ...routes } };
+}
+
+export async function publishFlowRoutes(book, storage = chrome.storage.local) {
+  if (!book.quickTest || book.job?.status !== 'done' || !(book.quickTestPdfPages > 0) ||
+      !(book.autoBookExportedAt || book.imagePhase?.autoBookExportedAt)) return false;
+  const sample = mergeFlowRouteEvidence(null, book.imagePhase?.routeEvidence);
+  if (!sample) return false;
+  const key = 'ebookPlusFlowRoutes';
+  const previous = mergeFlowRouteEvidence(null, (await storage.get(key))[key]);
+  if (previous?.rev > sample.rev) return false;
+  await storage.set({ [key]: mergeFlowRouteEvidence(previous, sample) });
+  return true;
+}
+
 export async function flowCall(op, args = {}, { timeoutMs = 8 * 60000 } = {}) {
   listen();
   const jobId = `flow-${Date.now()}-${++seq}`;
